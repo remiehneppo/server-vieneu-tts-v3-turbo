@@ -8,7 +8,10 @@ services:
         TORCH_INDEX_URL: "https://download.pytorch.org/whl/cu128"
         TORCH_PACKAGES: "torch==2.8.0 torchaudio==2.8.0"
     gpus: all
+    mem_limit: ${VIENEU_MEM_LIMIT:-16g}
     environment:
       VIENEU_DEVICE: cuda
       VIENEU_BACKEND: pytorch
       VIENEU_N_GPU_LAYERS: "-1"
+      PYTORCH_CUDA_ALLOC_CONF: "${PYTORCH_CUDA_ALLOC_CONF:-expandable_segments:True}"
+      VIENEU_MAX_CUDA_GRAPHS: "${VIENEU_MAX_CUDA_GRAPHS:-8}"

@@ -122,9 +122,23 @@ CPU:
 | `VIENEU_SAMPLE_RATE` | `48000` | Default API output sample rate (`8000`–`48000`; set `24000` for legacy 24 kHz clients) |
 | `VIENEU_MAX_BATCH_SIZE` | `32` | Maximum chunk batch size on GPU |
 | `VIENEU_MAX_STREAMS` | `16` | Maximum concurrent GPU `infer_stream()` slots |
+| `VIENEU_MAX_PENDING_REQUESTS` | `16` | Maximum queued synthesis/enrollment requests before fast `429` shedding |
 | `VIENEU_BABBLE_RETRIES` | `2` | Retries to prevent trailing babble on short chunks |
 | `VIENEU_APPLY_WATERMARK` | `true` | Default audio watermark setting |
 | `VIENEU_MAX_CHARS` | `20000` | Maximum input text length per request |
+| `VIENEU_MAX_BATCH_CHARS` | `100000` | Maximum combined characters across `/v1/audio/speech/batch` or `/v1/audio/conversation` |
+| `VIENEU_MAX_CUSTOM_VOICES` | `200` | Maximum number of enrolled custom voices kept in memory |
+| `VIENEU_MAX_PHONEME_DICT_ENTRIES` | `10000` | Maximum entries in server-wide pronunciation dictionary |
+| `VIENEU_MEMORY_TRIM_INTERVAL` | `25` | Run `gc.collect()`, CUDA cache empty, and `malloc_trim(0)` every N requests (`0` disables periodic trim) |
+| `VIENEU_MAX_CUDA_GRAPHS` | `8` | Maximum cached CUDA graphs in `V3TurboBatchEngine` before resetting |
+| `VIENEU_IDLE_UNLOAD_SECONDS` | `0` | Optional idle timeout (seconds) to unload model weights from RAM/VRAM (`0` keeps model loaded) |
+| `VIENEU_CLEAR_EXECSTACK` | `false` | Force ELF `PT_GNU_STACK` scan at startup (auto-enabled only on ROCm hosts) |
+| `PYTORCH_CUDA_ALLOC_CONF` | `expandable_segments:True` (CUDA) | PyTorch CUDA caching allocator configuration |
+| `MALLOC_ARENA_MAX` | `2` (Docker/scripts) | Limits glibc malloc arenas to curb RSS fragmentation under multi-threaded load |
+| `UVICORN_LIMIT_CONCURRENCY` | `64` (Docker/scripts) | Maximum concurrent HTTP connections accepted by Uvicorn |
+| `UVICORN_KEEPALIVE` | `15` (Docker/scripts) | Uvicorn HTTP keep-alive timeout in seconds |
+| `UVICORN_BACKLOG` | `128` (Docker/scripts) | Maximum Uvicorn socket listen backlog |
+| `VIENEU_MEM_LIMIT` | `8g` (CPU) / `16g` (GPU/ROCm) | Docker Compose container memory limit |
 | `VIENEU_CUSTOM_VOICES_PATH` | `./models/custom_voices.json` (`/models/custom_voices.json` in Docker) | Persistence path for enrolled custom voices (`.meta.json` sidecar) |
 | `VIENEU_PHONEME_DICT_PATH` | empty | Optional JSON file path to load/save server-wide IPA overrides |
 | `VIENEU_MAX_UPLOAD_MB` | `20` | Maximum size in MB for uploaded/base64 reference audio |

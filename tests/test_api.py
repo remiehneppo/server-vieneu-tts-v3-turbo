@@ -770,3 +770,426 @@ def test_ref_audio_allowlist_blocks_outside_path(monkeypatch, tmp_path):
         json={"input": "Thử allowlist", "ref_audio": str(outside_wav)},
     )
     assert resp.status_code == 403
+
+
+def test_float32_to_pcm16_large_array_matches_reference(monkeypatch):
+    module = load_app(monkeypatch)
+    rng = module.np.linspace(-1.2, 1.2, 150000, dtype=module.np.float32)
+    expected = (module.np.clip(rng, -1.0, 1.0) * 32767.0).astype("<i2").tobytes()
+    actual = module.float32_to_pcm16(rng)
+    assert actual == expected
+
+
+def test_pcm_to_wav_header_and_data_accuracy(monkeypatch):
+    module = load_app(monkeypatch)
+    pcm = b"\x01\x02\x03\x04\x05"  # odd byte length should trim to 4
+    wav_bytes = module.pcm_to_wav(pcm, sample_rate=24000)
+    with wave.open(io.BytesIO(wav_bytes), "rb") as w:
+        assert w.getnchannels() == 1
+        assert w.getsampwidth() == 2
+        assert w.getframerate() == 24000
+        assert w.readframes(w.getnframes()) == b"\x01\x02\x03\x04"
+
+
+def test_audio_to_pcm_int16_fast_path_exact_bytes(monkeypatch, tmp_path):
+    module = load_app(monkeypatch)
+
+    class FakeVieneuClient:
+        sample_rate = 48000
+
+    monkeypatch.setitem(sys.modules, "vieneu", types.SimpleNamespace(Vieneu=lambda **_kwargs: FakeVieneuClient()))
+    monkeypatch.setattr(module, "MODEL_DIR", str(tmp_path / "models"))
+    engine = module.VieNeuEngine()
+
+    arr = module.np.array([0, 16384, -16384, 32767, -32768], dtype=module.np.int16)
+    pcm = engine._audio_to_pcm(arr, 48000)
+    assert pcm == arr.astype("<i2").tobytes()
+
+
+def test_clear_rocm_execstack_reads_only_header(monkeypatch, tmp_path):
+    module = load_app(monkeypatch)
+    site_dir = tmp_path / "site-packages"
+    site_dir.mkdir()
+    so_path = site_dir / "libdummy.so"
+
+    # Craft minimal 4096+ byte ELF header with 1 PT_GNU_STACK phdr at offset 64 having PF_X (flag 1)
+    header = bytearray(64 + 56)
+    header[0:4] = b"\x7fELF"
+    struct.pack_into("<Q", header, 32, 64)  # e_phoff
+    struct.pack_into("<HH", header, 54, 56, 1)  # e_phentsize, e_phnum
+    struct.pack_into("<II", header, 64, 0x6474E551, 7)  # PT_GNU_STACK, PF_R|PF_W|PF_X
+    so_path.write_bytes(bytes(header) + b"\x00" * 8192)
+
+    monkeypatch.setenv("VIENEU_CLEAR_EXECSTACK", "true")
+    monkeypatch.setattr(sys, "path", [str(site_dir)])
+    module._clear_rocm_execstack()
+
+    patched = so_path.read_bytes()
+    _ptype, pflags = struct.unpack("<II", patched[64:72])
+    assert pflags == 6  # PF_X cleared
+
+
+def test_oversized_base64_rejected_pre_decode(monkeypatch):
+    module = load_app(monkeypatch)
+    monkeypatch.setattr(module, "MAX_UPLOAD_BYTES", 64)
+    big_b64 = base64.b64encode(b"\x00" * 100).decode("ascii")
+
+    def fail_b64decode(*_args, **_kwargs):
+        raise AssertionError("base64.b64decode should not be called for oversized payloads")
+
+    monkeypatch.setattr(module.base64, "b64decode", fail_b64decode)
+    client = TestClient(module.app)
+    resp = client.post(
+        "/v1/audio/speech",
+        json={"input": "Xin chào", "ref_audio_base64": big_b64},
+    )
+    assert resp.status_code == 413
+
+
+def test_batch_and_conversation_enforce_total_chars_and_clamp_batch_size(monkeypatch):
+    module = load_app(monkeypatch)
+    captured = {}
+
+    class CapturingEngine(module.FakeEngine):
+        def synthesize_batch(self, texts, voice=None, ref_audio=None, options=None):
+            captured["batch_size"] = options.batch_size
+            return super().synthesize_batch(texts, voice=voice, ref_audio=ref_audio, options=options)
+
+    module.engine = CapturingEngine(sample_rate=48000)
+    monkeypatch.setattr(module, "MAX_BATCH_SIZE", 8)
+    monkeypatch.setattr(module, "MAX_BATCH_TOTAL_CHARS", 40)
+    client = TestClient(module.app)
+
+    # Batch size should clamp to MAX_BATCH_SIZE=8
+    ok_resp = client.post(
+        "/v1/audio/speech/batch",
+        json={"inputs": ["Xin chào", "Tạm biệt"], "batch_size": 64},
+    )
+    assert ok_resp.status_code == 200
+    assert captured["batch_size"] == 8
+
+    # Exceeding MAX_BATCH_TOTAL_CHARS should return 413
+    too_big_batch = client.post(
+        "/v1/audio/speech/batch",
+        json={"inputs": ["a" * 25, "b" * 25]},
+    )
+    assert too_big_batch.status_code == 413
+
+    too_big_conv = client.post(
+        "/v1/audio/conversation",
+        json={"turns": [{"text": "a" * 25}, {"text": "b" * 25}]},
+    )
+    assert too_big_conv.status_code == 413
+
+
+def test_conversation_deduplicates_clone_clips_and_preserves_wav_length(monkeypatch):
+    module = load_app(monkeypatch)
+    client = TestClient(module.app)
+    ref_b64 = base64.b64encode(module.pcm_to_wav(b"\x00\x00" * 480, 48000)).decode("ascii")
+
+    resp = client.post(
+        "/v1/audio/conversation",
+        json={
+            "turns": [
+                {"text": "Xin chào lượt một", "ref_audio_base64": ref_b64, "pause_ms": 200},
+                {"text": "Xin chào lượt hai", "ref_audio_base64": ref_b64, "pause_ms": 0},
+            ],
+            "response_format": "wav",
+            "sample_rate": 48000,
+        },
+    )
+    assert resp.status_code == 200
+    with wave.open(io.BytesIO(resp.content), "rb") as w:
+        assert w.getframerate() == 48000
+        # 2 turns (>= 0.25s each = 24000 frames) + 200ms pause (9600 frames) = >= 33600 frames
+        assert w.getnframes() >= 33600
+
+
+def test_streaming_concurrent_abort_does_not_leak_semaphore_or_streams(monkeypatch):
+    module = load_app(monkeypatch)
+
+    class SlowStreamEngine(module.FakeEngine):
+        def synthesize_stream(self, text, voice=None, ref_audio=None, options=None):
+            for _ in range(5):
+                time.sleep(0.03)
+                yield b"\x00\x00" * 4800
+
+    module.engine = SlowStreamEngine(sample_rate=48000)
+    sem_before = module.stream_semaphore._value
+    streams_before = module.active_streams
+
+    gen, cleanup = module._stream_chunks_with_guard(
+        "kiểm tra abort", None, None, None, module.InferenceOptions()
+    )
+    first_chunk = next(gen)
+    assert len(first_chunk) > 0
+
+    def pull_next():
+        try:
+            next(gen)
+        except Exception:
+            pass
+
+    th = threading.Thread(target=pull_next)
+    th.start()
+    time.sleep(0.01)
+    cleanup()  # Must not raise ValueError: generator already executing
+    th.join(timeout=2.0)
+
+    assert module.active_streams == streams_before
+    assert module.stream_semaphore._value == sem_before
+
+
+def test_admission_control_returns_429_and_health_reports_memory(monkeypatch):
+    module = load_app(monkeypatch)
+    monkeypatch.setattr(module, "MAX_PENDING_REQUESTS", 1)
+    monkeypatch.setattr(module, "pending_semaphore", threading.BoundedSemaphore(1))
+    client = TestClient(module.app)
+
+    assert module.pending_semaphore.acquire(blocking=False)
+    try:
+        resp = client.post("/tts", json={"text": "Xin chào"})
+        assert resp.status_code == 429
+        assert resp.headers.get("retry-after") == "1"
+    finally:
+        module.pending_semaphore.release()
+
+    health_resp = client.get("/health")
+    assert health_resp.status_code == 200
+    body = health_resp.json()
+    assert body["max_pending_requests"] == 1
+    assert body["pending_requests"] == 0
+    assert isinstance(body["total_requests"], int)
+    assert isinstance(body["memory_trims"], int)
+    assert body["memory_rss_mb"] is None or body["memory_rss_mb"] > 0
+
+
+def test_benchmark_cold_start_closes_previous_engine(monkeypatch, tmp_path):
+    module = load_app(monkeypatch)
+    closed = {"count": 0}
+
+    class ClosingEngine(module.FakeEngine):
+        def close(self):
+            closed["count"] += 1
+
+    module.engine = ClosingEngine(sample_rate=48000)
+    monkeypatch.setattr(module, "USE_FAKE_ENGINE", True)
+    monkeypatch.setattr(module, "BENCHMARK_DIR", tmp_path)
+    monkeypatch.setattr(module, "BENCHMARK_LATEST_PATH", tmp_path / "latest.json")
+    client = TestClient(module.app)
+
+    resp = client.post("/benchmark", json={"text": "Cold start check", "cold_start": True})
+    assert resp.status_code == 200
+    assert closed["count"] == 1
+    assert resp.json()["resources"]["ram_mb_peak"] >= resp.json()["resources"]["ram_mb_start"]
+
+
+def test_phoneme_dict_and_custom_voices_caps(monkeypatch):
+    module = load_app(monkeypatch)
+    monkeypatch.setattr(module, "MAX_PHONEME_DICT_ENTRIES", 2)
+    monkeypatch.setattr(module, "MAX_CUSTOM_VOICES", 1)
+    client = TestClient(module.app)
+
+    dict_resp = client.put("/v1/phoneme-dict", json={"entries": {"a": "a", "b": "b", "c": "c"}})
+    assert dict_resp.status_code == 413
+
+    ref_b64 = base64.b64encode(module.pcm_to_wav(b"\x00\x00" * 480, 48000)).decode("ascii")
+    r1 = client.post("/v1/voices", json={"name": "VoiceOne", "ref_audio_base64": ref_b64, "persist": False})
+    assert r1.status_code == 201
+    r2 = client.post("/v1/voices", json={"name": "VoiceTwo", "ref_audio_base64": ref_b64, "persist": False})
+    assert r2.status_code == 429
+
+
+def test_streaming_pre_iteration_abort_cleans_streams_and_temp_file(monkeypatch):
+    module = load_app(monkeypatch)
+    ref_b64 = base64.b64encode(module.pcm_to_wav(b"\x00\x00" * 480, 48000)).decode("ascii")
+    sem_before = module.stream_semaphore._value
+    streams_before = module.active_streams
+
+    created_temps = []
+    orig_ntf = module.tempfile.NamedTemporaryFile
+
+    def spy_ntf(*args, **kwargs):
+        f = orig_ntf(*args, **kwargs)
+        created_temps.append(Path(f.name))
+        return f
+
+    monkeypatch.setattr(module.tempfile, "NamedTemporaryFile", spy_ntf)
+    gen, cleanup = module._stream_chunks_with_guard(
+        "abort before start", None, None, ref_b64, module.InferenceOptions()
+    )
+    assert len(created_temps) == 1
+    assert created_temps[0].exists()
+    assert module.active_streams == streams_before + 1
+
+    cleanup()
+    assert not created_temps[0].exists()
+    assert module.active_streams == streams_before
+    assert module.stream_semaphore._value == sem_before
+    assert list(gen) == []
+    assert module.active_streams == streams_before
+    assert module.stream_semaphore._value == sem_before
+
+
+def test_streaming_concurrent_abort_keeps_temp_file_until_worker_finishes(monkeypatch):
+    module = load_app(monkeypatch)
+    ref_b64 = base64.b64encode(module.pcm_to_wav(b"\x00\x00" * 480, 48000)).decode("ascii")
+    sem_before = module.stream_semaphore._value
+    streams_before = module.active_streams
+    observed = {"temp_existed_after_step": False}
+
+    class TempCheckingEngine(module.FakeEngine):
+        def synthesize_stream(self, text, voice=None, ref_audio=None, options=None):
+            yield b"\x00\x00" * 4800
+            time.sleep(0.05)
+            observed["temp_existed_after_step"] = bool(ref_audio and Path(ref_audio).exists())
+            yield b"\x00\x00" * 4800
+
+    module.engine = TempCheckingEngine(sample_rate=48000)
+    gen, cleanup = module._stream_chunks_with_guard(
+        "concurrent temp check", None, None, ref_b64, module.InferenceOptions()
+    )
+    _first = next(gen)
+
+    def pull_second():
+        try:
+            next(gen)
+        except Exception:
+            pass
+
+    th = threading.Thread(target=pull_second)
+    th.start()
+    time.sleep(0.01)
+    cleanup()  # Must defer releasing temp_ref_path / semaphore while step is executing
+    th.join(timeout=2.0)
+
+    assert observed["temp_existed_after_step"] is True
+    assert module.active_streams == streams_before
+    assert module.stream_semaphore._value == sem_before
+
+
+def test_idle_unload_watchdog_respects_active_streams_and_pending_requests(monkeypatch):
+    module = load_app(monkeypatch)
+    closed = {"count": 0}
+
+    class TrackedEngine(module.FakeEngine):
+        def close(self):
+            closed["count"] += 1
+
+    module.engine = TrackedEngine(sample_rate=48000)
+    monkeypatch.setattr(module, "IDLE_UNLOAD_SECONDS", 10)
+    monkeypatch.setattr(module, "_last_activity_ts", time.monotonic() - 20.0)
+
+    # Busy active stream blocks unload
+    with module.active_streams_lock:
+        module.active_streams = 1
+    try:
+        assert module._try_idle_unload() is False
+        assert module.engine is not None
+    finally:
+        with module.active_streams_lock:
+            module.active_streams = 0
+
+    # Busy pending request blocks unload
+    with module.pending_lock:
+        module.pending_requests = 1
+    try:
+        assert module._try_idle_unload() is False
+        assert module.engine is not None
+    finally:
+        with module.pending_lock:
+            module.pending_requests = 0
+
+    # Idle with 0 active/pending unloads and closes engine
+    assert module._try_idle_unload() is True
+    assert module.engine is None
+    assert closed["count"] == 1
+
+
+def test_resource_sampler_stop_captures_final_gpu_sample(monkeypatch):
+    module = load_app(monkeypatch)
+    calls = {"n": 0}
+
+    def fake_gpu():
+        calls["n"] += 1
+        return {"name": "TestGPU", "util": 10.0 * calls["n"], "vram": 500.0 + calls["n"]}
+
+    monkeypatch.setattr(module, "sample_gpu_metrics", fake_gpu)
+    sampler = module.ResourceSampler()
+    sampler.start()
+    metrics = sampler.stop()
+
+    assert calls["n"] >= 2
+    assert metrics["gpu_name"] == "TestGPU"
+    assert metrics["vram_mb_start"] == 501.0
+    assert metrics["vram_mb_end"] >= 502.0
+    assert metrics["gpu_util_max"] >= 20.0
+
+
+def test_conversation_rejects_oversized_base64_before_hashing_or_decoding(monkeypatch):
+    module = load_app(monkeypatch)
+    monkeypatch.setattr(module, "MAX_UPLOAD_BYTES", 64)
+    big_b64 = base64.b64encode(b"\x00" * 100).decode("ascii")
+
+    def fail_sha256(*_args, **_kwargs):
+        raise AssertionError("hashlib.sha256 should not be called for oversized payloads")
+
+    monkeypatch.setattr(module.hashlib, "sha256", fail_sha256)
+    client = TestClient(module.app)
+    resp = client.post(
+        "/v1/audio/conversation",
+        json={"turns": [{"text": "Xin chào", "ref_audio_base64": big_b64}]},
+    )
+    assert resp.status_code == 413
+
+
+def test_batch_speech_reclaims_memory_even_when_engine_raises(monkeypatch):
+    module = load_app(monkeypatch)
+
+    class FailingEngine(module.FakeEngine):
+        def synthesize_batch(self, texts, voice=None, ref_audio=None, options=None):
+            raise RuntimeError("boom")
+
+    module.engine = FailingEngine(sample_rate=48000)
+    trims_before = module.memory_trims
+    client = TestClient(module.app, raise_server_exceptions=False)
+    resp = client.post("/v1/audio/speech/batch", json={"inputs": ["Xin chào"]})
+    assert resp.status_code == 500
+    assert module.memory_trims > trims_before
+
+
+def test_health_and_models_work_when_engine_is_unloaded(monkeypatch):
+    module = load_app(monkeypatch)
+    module.engine = None
+    client = TestClient(module.app)
+
+    h = client.get("/health")
+    m = client.get("/v1/models")
+    assert h.status_code == 200
+    assert h.json()["loaded"] is False
+    assert m.status_code == 200
+    assert m.json()["data"][0]["native_sample_rate"] == 48000
+
+
+def test_create_voice_rolls_back_on_concurrent_cap_race(monkeypatch):
+    module = load_app(monkeypatch)
+    monkeypatch.setattr(module, "MAX_CUSTOM_VOICES", 1)
+    ref_b64 = base64.b64encode(module.pcm_to_wav(b"\x00\x00" * 480, 48000)).decode("ascii")
+    deleted = []
+
+    class RacingEngine(module.FakeEngine):
+        def enroll_voice(self, name, ref_audio, denoise=True, description="", persist=True):
+            # Simulate another concurrent request filling custom_voices while enrollment runs
+            module.custom_voices["OtherVoice"] = {"id": "OtherVoice", "name": "OtherVoice", "source": "custom"}
+            return super().enroll_voice(name, ref_audio, denoise=denoise, description=description, persist=persist)
+
+        def delete_voice(self, name, persist=True):
+            deleted.append(name)
+            return super().delete_voice(name, persist=persist)
+
+    module.engine = RacingEngine(sample_rate=48000)
+    client = TestClient(module.app)
+    resp = client.post("/v1/voices", json={"name": "LateVoice", "ref_audio_base64": ref_b64, "persist": False})
+    assert resp.status_code == 429
+    assert "LateVoice" not in module.custom_voices
+    assert deleted == ["LateVoice"]

@@ -26,6 +26,7 @@ const state = {
   convObjectUrl: null,
   denoiseOrigUrl: null,
   denoiseCleanUrl: null,
+  batchObjectUrls: [],
   history: [],
   turns: [],
 };
@@ -880,6 +881,22 @@ async function runBatch() {
     const rtf = res.realtime_factor ? res.realtime_factor.toFixed(3) : "-";
     $("batch-summary").textContent = `${res.count} câu · tổng ${res.total_audio_duration_sec.toFixed(2)}s audio · xử lý ${Math.round(res.synthesis_ms)} ms · RTF ${rtf}`;
 
+    for (const oldUrl of state.batchObjectUrls) {
+      URL.revokeObjectURL(oldUrl);
+    }
+    state.batchObjectUrls = [];
+
+    const itemUrls = res.items.map((item) => {
+      const bin = atob(item.audio_base64);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) {
+        bytes[i] = bin.charCodeAt(i);
+      }
+      const url = URL.createObjectURL(new Blob([bytes], { type: "audio/wav" }));
+      state.batchObjectUrls.push(url);
+      return url;
+    });
+
     $("batch-results").innerHTML = `
       <div class="table-wrap">
         <table class="data-table">
@@ -894,15 +911,15 @@ async function runBatch() {
           <tbody>
             ${res.items
               .map(
-                (item) => `
+                (item, i) => `
               <tr>
                 <td class="mono">${item.index + 1}</td>
                 <td>${escapeHtml(item.text)}</td>
                 <td class="mono">${item.audio_duration_sec.toFixed(2)}s</td>
                 <td>
                   <div class="row">
-                    <audio class="batch-audio" controls src="data:audio/wav;base64,${item.audio_base64}"></audio>
-                    <a class="btn btn-sm" href="data:audio/wav;base64,${item.audio_base64}" download="batch-${item.index + 1}.wav">Tải</a>
+                    <audio class="batch-audio" controls src="${itemUrls[i]}"></audio>
+                    <a class="btn btn-sm" href="${itemUrls[i]}" download="batch-${item.index + 1}.wav">Tải</a>
                   </div>
                 </td>
               </tr>`
@@ -1167,8 +1184,10 @@ function renderPhonemeDictTable() {
         });
         const url = URL.createObjectURL(res.blob);
         const audio = new Audio(url);
-        audio.addEventListener("ended", () => URL.revokeObjectURL(url), { once: true });
-        audio.play().catch(() => {});
+        const revokeUrl = () => URL.revokeObjectURL(url);
+        audio.addEventListener("ended", revokeUrl, { once: true });
+        audio.addEventListener("error", revokeUrl, { once: true });
+        audio.play().catch(revokeUrl);
         showToast(`Đã phát thử "${word}" (${Math.round(res.elapsedMs)} ms).`);
       } catch (err) {
         showToast(err.message, "error");
@@ -1289,4 +1308,24 @@ document.addEventListener("DOMContentLoaded", () => {
   initVoicesAndDenoise();
   initSystemPanel();
   refreshServerState();
+
+  window.addEventListener("beforeunload", () => {
+    for (const key of ["speechObjectUrl", "convObjectUrl", "clonePreviewUrl", "denoiseOrigUrl", "denoiseCleanUrl"]) {
+      if (state[key]) {
+        URL.revokeObjectURL(state[key]);
+        state[key] = null;
+      }
+    }
+    for (const item of state.history) {
+      URL.revokeObjectURL(item.url);
+    }
+    for (const url of state.batchObjectUrls) {
+      URL.revokeObjectURL(url);
+    }
+    state.batchObjectUrls = [];
+    if (state.activePlayer) {
+      state.activePlayer.stop();
+      state.activePlayer = null;
+    }
+  });
 });

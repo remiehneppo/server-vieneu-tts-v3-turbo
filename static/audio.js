@@ -202,6 +202,13 @@ export class RealtimePcmPlayer {
     const src = this.ctx.createBufferSource();
     src.buffer = buffer;
     src.connect(this.analyser);
+    src.onended = () => {
+      try {
+        src.disconnect();
+      } catch {
+        // Ignore already disconnected node
+      }
+    };
     const startAt = Math.max(this.ctx.currentTime + 0.01, this.nextTime);
     src.start(startAt);
     this.nextTime = startAt + buffer.duration;
@@ -221,8 +228,18 @@ export class RealtimePcmPlayer {
 
   async stop() {
     this.stopped = true;
+    this.chunks = [];
+    this.carry = null;
     if (this.visualizer) {
       this.visualizer.detach();
+      this.visualizer = null;
+    }
+    try {
+      if (this.analyser) {
+        this.analyser.disconnect();
+      }
+    } catch {
+      // Ignore disconnect errors
     }
     try {
       await this.ctx.close();
@@ -264,7 +281,10 @@ export class MicRecorder {
   async stop() {
     this.recording = false;
     try {
-      if (this.processor) this.processor.disconnect();
+      if (this.processor) {
+        this.processor.onaudioprocess = null;
+        this.processor.disconnect();
+      }
       if (this.source) this.source.disconnect();
       if (this.stream) {
         for (const track of this.stream.getTracks()) track.stop();
@@ -272,6 +292,11 @@ export class MicRecorder {
       if (this.ctx) await this.ctx.close();
     } catch {
       // Ignore cleanup errors
+    } finally {
+      this.processor = null;
+      this.source = null;
+      this.stream = null;
+      this.ctx = null;
     }
 
     let total = 0;
@@ -286,6 +311,7 @@ export class MicRecorder {
         offset += 2;
       }
     }
+    this.buffers = [];
     return encodePcm16ToWav(pcmBytes, this.sampleRate);
   }
 }

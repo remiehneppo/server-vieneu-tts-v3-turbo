@@ -1,5 +1,6 @@
 services:
   vieneu-tts-server:
+    mem_limit: ${VIENEU_MEM_LIMIT:-16g}
     build:
       context: .
       args:

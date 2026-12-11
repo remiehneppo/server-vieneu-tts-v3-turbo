@@ -7,6 +7,7 @@ ARG TORCH_PACKAGES="torch==2.8.0 torchaudio==2.8.0"
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
+    MALLOC_ARENA_MAX=2 \
     VIENEU_MODEL_DIR=/models \
     VIENEU_SAMPLE_RATE=48000 \
     HF_HOME=/models \
@@ -44,4 +45,4 @@ EXPOSE 8004
 HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
     CMD python3 -c "import os, urllib.request; urllib.request.urlopen(f'http://127.0.0.1:{os.getenv(\"PORT\", \"8004\")}/health', timeout=4)"
 
-CMD ["sh", "-c", "exec python3 -m uvicorn app:app --host 0.0.0.0 --port ${PORT:-8004}"]
+CMD ["sh", "-c", "exec python3 -m uvicorn app:app --host 0.0.0.0 --port ${PORT:-8004} --limit-concurrency ${UVICORN_LIMIT_CONCURRENCY:-64} --timeout-keep-alive ${UVICORN_KEEPALIVE:-15} --backlog ${UVICORN_BACKLOG:-128}"]

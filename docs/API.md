@@ -6,6 +6,7 @@ Base URL (default): `http://127.0.0.1:8004`
 
 - If `TTS_API_KEY` is configured, protected endpoints require:
   `Authorization: Bearer <TTS_API_KEY>` (returns `401` when missing or invalid).
+- Synthesis, batch, conversation, voice enrollment, denoise, and benchmark endpoints enforce an admission queue (`VIENEU_MAX_PENDING_REQUESTS`, default `16`); overload returns `429 Too Many Requests` with `Retry-After: 1`.
 - Synthesis responses include diagnostic headers:
   - `X-Request-Id`: unique request identifier (`spk-...`, `tts-...`, `conv-...`)
   - `X-Sample-Rate`: output sample rate in Hz
@@ -24,7 +25,7 @@ Base URL (default): `http://127.0.0.1:8004`
 ## Discovery & Health
 
 ### `GET /health`
-Returns server configuration, loaded status, active streams, and available voice names.
+Returns server configuration, loaded status, active streams, pending queue counts (`pending_requests`, `max_pending_requests`), memory/GC telemetry (`memory_rss_mb`, `total_requests`, `memory_trims`), and available voice names.
 
 ### `GET /v1/models`
 OpenAI-style model discovery listing supported `sample_rates`, `response_formats`, `stream_formats`, `emotion_tags`, and `capabilities`.
@@ -80,7 +81,7 @@ Xiaozhi `index_stream` endpoint (`format="pcm"` by default). Accepts `text`, `ch
 ## Batch & Multi-Speaker Conversation
 
 ### `POST /v1/audio/speech/batch`
-Synthesizes `inputs` (`1–100` strings) for a shared `voice` or `ref_audio`/`ref_audio_base64` using `infer_batch()`.
+Synthesizes `inputs` (`1–100` strings, combined character limit `VIENEU_MAX_BATCH_CHARS` -> `413` if exceeded) for a shared `voice` or `ref_audio`/`ref_audio_base64` using `infer_batch()`. Requested `batch_size` is clamped to `VIENEU_MAX_BATCH_SIZE`.
 
 ```bash
 curl -sS http://127.0.0.1:8004/v1/audio/speech/batch \
@@ -96,7 +97,7 @@ curl -sS http://127.0.0.1:8004/v1/audio/speech/batch \
 Returns JSON with `count`, `sample_rate`, `synthesis_ms`, `total_audio_duration_sec`, `realtime_factor`, and `items` (`index`, `text`, `audio_base64`, `audio_bytes`, `audio_duration_sec`).
 
 ### `POST /v1/audio/conversation`
-Synthesizes a multi-speaker dialogue (`turns`: `1–100` items), grouping repeated voices for batch acceleration while preserving turn order, and stitches turns with silence (`pause_ms` or `default_pause_ms`, default `350` ms).
+Synthesizes a multi-speaker dialogue (`turns`: `1–100` items, combined character limit `VIENEU_MAX_BATCH_CHARS` -> `413` if exceeded), grouping repeated voices for batch acceleration (with `batch_size` clamped to `VIENEU_MAX_BATCH_SIZE`) while preserving turn order, and stitches turns with silence (`pause_ms` or `default_pause_ms`, default `350` ms). Repeated `ref_audio_base64` clips across turns are deduplicated by SHA-256; total unique decoded clone audio across turns is capped at `2 × VIENEU_MAX_UPLOAD_MB` (`413` if exceeded).
 
 ```bash
 curl -sS http://127.0.0.1:8004/v1/audio/conversation \
@@ -122,6 +123,8 @@ Lists all preset voices (`source: "preset"`) and enrolled custom voices (`source
 ### `POST /v1/voices`
 Enrolls a new custom voice (`201 Created`) via either `multipart/form-data` (`name`, `file`, optional `description`, `denoise`, `persist`) or JSON (`name`, `ref_audio` / `ref_audio_base64`, optional `description`, `denoise`, `persist`).
 - `409` if `name` collides with a built-in preset voice.
+- `429` if custom voices reach `VIENEU_MAX_CUSTOM_VOICES` (or admission queue is full).
+- `413` if uploaded/base64 audio or JSON `Content-Length` exceeds limits.
 - `400` if `name` does not match `1–64` alphanumeric/space/`.`/`-`/`_` characters, or `description` exceeds 128 chars.
 - `501` for `multipart/form-data` only if `python-multipart` is not installed (JSON `ref_audio_base64` works without it).
 
@@ -139,7 +142,7 @@ Cleans a noisy audio clip (`multipart/form-data` `file` or JSON `ref_audio` / `r
 Returns `{"count": N, "entries": {"word": "IPA"}}`.
 
 ### `PUT /v1/phoneme-dict`
-Updates (`replace=false`) or replaces (`replace=true`) server-wide IPA overrides:
+Updates (`replace=false`) or replaces (`replace=true`) server-wide IPA overrides (capped at `VIENEU_MAX_PHONEME_DICT_ENTRIES`; returns `413` if exceeded):
 
 ```bash
 curl -sS -X PUT http://127.0.0.1:8004/v1/phoneme-dict \
@@ -152,4 +155,4 @@ curl -sS -X PUT http://127.0.0.1:8004/v1/phoneme-dict \
 ## Benchmark
 
 ### `POST /benchmark` & `GET /benchmark/last`
-Runs or returns the latest benchmark (`benchmarks/latest.json`). Accepts `text`, `texts`, `voice`, `format`, `speed`, `sample_rate`, and `cold_start`.
+Runs or returns the latest benchmark (`benchmarks/latest.json`). Accepts `text`, `texts` (up to `50` items), `voice`, `format`, `speed`, `sample_rate`, and `cold_start`.

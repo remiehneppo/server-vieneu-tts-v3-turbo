@@ -21,7 +21,15 @@ export HF_HOME="${HF_HOME:-./models}"
 export HUGGINGFACE_HUB_CACHE="${HUGGINGFACE_HUB_CACHE:-./models/hub}"
 export VIENEU_BENCHMARK_DIR="${VIENEU_BENCHMARK_DIR:-/tmp/vieneu-gpu-benchmarks}"
 
+export MALLOC_ARENA_MAX="${MALLOC_ARENA_MAX:-2}"
+export PYTORCH_CUDA_ALLOC_CONF="${PYTORCH_CUDA_ALLOC_CONF:-expandable_segments:True}"
+
 mkdir -p "$VIENEU_BENCHMARK_DIR"
 
 echo "Starting VieNeu-TTS v3 Turbo server on GPU (${VIENEU_DEVICE})..."
-"$VENV_DIR/bin/python" -m uvicorn app:app --host "${HOST:-0.0.0.0}" --port "${PORT:-8004}"
+"$VENV_DIR/bin/python" -m uvicorn app:app \
+  --host "${HOST:-0.0.0.0}" \
+  --port "${PORT:-8004}" \
+  --limit-concurrency "${UVICORN_LIMIT_CONCURRENCY:-64}" \
+  --timeout-keep-alive "${UVICORN_KEEPALIVE:-15}" \
+  --backlog "${UVICORN_BACKLOG:-128}"

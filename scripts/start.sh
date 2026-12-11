@@ -22,4 +22,11 @@ if [ -z "${VIENEU_DEVICE:-}" ]; then
   fi
 fi
 
-"$VENV_DIR/bin/python" -m uvicorn app:app --host "${HOST:-0.0.0.0}" --port "${PORT:-8004}"
+export MALLOC_ARENA_MAX="${MALLOC_ARENA_MAX:-2}"
+
+"$VENV_DIR/bin/python" -m uvicorn app:app \
+  --host "${HOST:-0.0.0.0}" \
+  --port "${PORT:-8004}" \
+  --limit-concurrency "${UVICORN_LIMIT_CONCURRENCY:-64}" \
+  --timeout-keep-alive "${UVICORN_KEEPALIVE:-15}" \
+  --backlog "${UVICORN_BACKLOG:-128}"
