@@ -13,15 +13,37 @@ services:
       HUGGINGFACE_HUB_CACHE: ${HUGGINGFACE_HUB_CACHE:-/models/hub}
       VIENEU_DEFAULT_VOICE: ${VIENEU_DEFAULT_VOICE:-Thục Đoan (Nữ - Miền Nam)}
       VIENEU_DEVICE: ${VIENEU_DEVICE:-cpu}
+      VIENEU_BACKEND: ${VIENEU_BACKEND:-auto}
+      VIENEU_PRECISION: ${VIENEU_PRECISION:-fp32}
+      VIENEU_SAMPLE_RATE: "${VIENEU_SAMPLE_RATE:-48000}"
+      VIENEU_MAX_BATCH_SIZE: "${VIENEU_MAX_BATCH_SIZE:-32}"
+      VIENEU_MAX_STREAMS: "${VIENEU_MAX_STREAMS:-16}"
+      VIENEU_BABBLE_RETRIES: "${VIENEU_BABBLE_RETRIES:-2}"
+      VIENEU_APPLY_WATERMARK: "${VIENEU_APPLY_WATERMARK:-true}"
+      VIENEU_MAX_CHARS: "${VIENEU_MAX_CHARS:-20000}"
+      VIENEU_CUSTOM_VOICES_PATH: "${VIENEU_CUSTOM_VOICES_PATH:-/models/custom_voices.json}"
+      VIENEU_PHONEME_DICT_PATH: "${VIENEU_PHONEME_DICT_PATH:-}"
+      VIENEU_MAX_UPLOAD_MB: "${VIENEU_MAX_UPLOAD_MB:-20}"
+      VIENEU_CORS_ORIGINS: "${VIENEU_CORS_ORIGINS:-*}"
+      VIENEU_ALLOWED_REF_DIR: "${VIENEU_ALLOWED_REF_DIR:-}"
       VIENEU_N_GPU_LAYERS: "${VIENEU_N_GPU_LAYERS:-0}"
       VIENEU_THREADS: "${VIENEU_THREADS:-4}"
       VIENEU_N_CTX: "${VIENEU_N_CTX:-2048}"
       VIENEU_PRELOAD: "${VIENEU_PRELOAD:-true}"
       VIENEU_FAKE: "${VIENEU_FAKE:-false}"
       PORT: "${PORT:-8004}"
+      HF_TOKEN: "${HF_TOKEN:-}"
       # Set TTS_API_KEY and use the same value in xiaozhi-server TTS config if auth is needed.
       TTS_API_KEY: "${TTS_API_KEY:-}"
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import os, urllib.request; urllib.request.urlopen(f'http://127.0.0.1:{os.getenv(\"PORT\", \"8004\")}/health', timeout=4)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 60s
+      retries: 3
     volumes:
       - ./app.py:/app/app.py:ro
+      - ./voices.json:/app/voices.json:ro
+      - ./static:/app/static:ro
       - ./models:/models
       - ./benchmarks:/app/benchmarks

@@ -16,4 +16,5 @@ services:
       - seccomp:unconfined
     environment:
       VIENEU_DEVICE: cuda
+      VIENEU_BACKEND: pytorch
       VIENEU_FUSED_FRAME: "0"

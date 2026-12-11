@@ -1,9 +1,14 @@
+import base64
 import importlib
+import io
+import json
 import math
+import struct
 import sys
 import threading
 import time
 import types
+import wave
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -19,6 +24,8 @@ def load_app(monkeypatch):
     monkeypatch.setenv("VIENEU_PRELOAD", "false")
     monkeypatch.setenv("TTS_API_KEY", "")
     module = importlib.import_module("app")
+    module.custom_voices.clear()
+    module.server_phoneme_dict.clear()
     module.engine = module.FakeEngine(sample_rate=module.SAMPLE_RATE)
     return module
 
@@ -32,7 +39,13 @@ def test_health_reports_default_voice_and_voices(monkeypatch):
     assert response.status_code == 200
     body = response.json()
     assert body["status"] == "ok"
-    assert body["sample_rate"] == 24000
+    assert body["sample_rate"] == 48000
+    assert body["native_sample_rate"] == 48000
+    assert body["mode"] == "v3turbo"
+    assert body["backend"] == "auto"
+    assert body["precision"] == "fp32"
+    assert body["max_batch_size"] == 32
+    assert body["max_streams"] == 16
     assert body["default_voice"] == "Thục Đoan (Nữ - Miền Nam)"
     assert body["loaded"] is True
     assert "Thục Đoan" in body["voices"]
@@ -240,3 +253,520 @@ def test_openai_speech_supports_ref_audio_clone(monkeypatch, tmp_path):
     assert response.status_code == 200
     assert response.headers["content-type"] == "audio/wav"
     assert response.content.startswith(b"RIFF")
+
+
+def test_models_endpoint_reports_capabilities_and_emotion_tags(monkeypatch):
+    module = load_app(monkeypatch)
+    client = TestClient(module.app)
+
+    response = client.get("/v1/models")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["object"] == "list"
+    model = body["data"][0]
+    assert model["sample_rate"] == 48000
+    assert 48000 in model["sample_rates"]
+    assert 24000 in model["sample_rates"]
+    assert "sse" in model["stream_formats"]
+    tags = {entry["tag"] for entry in model["emotion_tags"]}
+    assert tags == {"[cười]", "[thở dài]", "[hắng giọng]"}
+    assert model["capabilities"]["streaming"] is True
+    assert model["capabilities"]["batching"] is True
+    assert model["capabilities"]["phoneme_dict"] is True
+
+
+def test_openai_speech_streaming_wav_and_pcm(monkeypatch):
+    module = load_app(monkeypatch)
+    client = TestClient(module.app)
+
+    wav_resp = client.post(
+        "/v1/audio/speech",
+        json={
+            "input": "Thử nghiệm streaming âm thanh WAV thời gian thực.",
+            "response_format": "wav",
+            "stream": True,
+            "stream_format": "audio",
+        },
+    )
+    assert wav_resp.status_code == 200
+    assert wav_resp.headers["content-type"].startswith("audio/wav")
+    assert wav_resp.headers["x-sample-rate"] == "48000"
+    assert wav_resp.content.startswith(b"RIFF")
+    assert struct.unpack_from("<I", wav_resp.content, 4)[0] == 0xFFFFFFFF
+    assert len(wav_resp.content) > 44
+
+    pcm_resp = client.post(
+        "/v1/audio/speech",
+        json={
+            "input": "Thử nghiệm streaming PCM.",
+            "response_format": "pcm",
+            "stream": True,
+            "sample_rate": 24000,
+        },
+    )
+    assert pcm_resp.status_code == 200
+    assert pcm_resp.headers["content-type"].startswith("audio/pcm")
+    assert pcm_resp.headers["x-sample-rate"] == "24000"
+    assert len(pcm_resp.content) > 0
+    assert len(pcm_resp.content) % 2 == 0
+
+
+def test_openai_speech_streaming_sse(monkeypatch):
+    module = load_app(monkeypatch)
+    client = TestClient(module.app)
+
+    response = client.post(
+        "/v1/audio/speech",
+        json={
+            "input": "Phát streaming qua SSE.",
+            "response_format": "pcm",
+            "stream": True,
+            "stream_format": "sse",
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/event-stream")
+    events = [
+        json.loads(line[len("data: "):])
+        for line in response.text.splitlines()
+        if line.startswith("data: ")
+    ]
+    deltas = [ev for ev in events if ev["type"] == "speech.audio.delta"]
+    done = [ev for ev in events if ev["type"] == "speech.audio.done"]
+    assert len(deltas) >= 2
+    assert len(done) == 1
+    assert done[0]["usage"]["sample_rate"] == 48000
+    assert done[0]["usage"]["output_samples"] > 0
+
+
+def test_tts_streaming_pcm_and_ref_audio(monkeypatch):
+    module = load_app(monkeypatch)
+    client = TestClient(module.app)
+    ref_b64 = base64.b64encode(module.pcm_to_wav(b"\x00\x00" * 480, 48000)).decode("ascii")
+
+    response = client.post(
+        "/tts",
+        json={
+            "text": "Xin chào từ endpoint tts streaming",
+            "ref_audio_base64": ref_b64,
+            "format": "pcm",
+            "stream": True,
+            "sample_rate": 24000,
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("audio/pcm")
+    assert response.headers["x-sample-rate"] == "24000"
+    assert len(response.content) > 0
+    assert len(response.content) % 2 == 0
+
+
+def test_openai_speech_forwards_advanced_params_phoneme_dict_and_sample_rate(monkeypatch, tmp_path):
+    module = load_app(monkeypatch)
+    captured = {}
+
+    class FakeVieneuClient:
+        sample_rate = 48000
+
+        def list_preset_voices(self):
+            return [("Thục Đoan (Nữ - Miền Nam)", "Thục Đoan")]
+
+        def get_preset_voice(self, voice_name=None):
+            return {"name": voice_name}
+
+        def infer(
+            self,
+            text,
+            voice=None,
+            denoise=True,
+            use_ref_codes=True,
+            temperature=0.8,
+            top_k=25,
+            top_p=0.95,
+            repetition_penalty=1.2,
+            repetition_window=50,
+            max_chars=256,
+            apply_watermark=True,
+            phoneme_dict=None,
+        ):
+            captured.update(
+                {
+                    "text": text,
+                    "voice": voice,
+                    "denoise": denoise,
+                    "use_ref_codes": use_ref_codes,
+                    "temperature": temperature,
+                    "top_k": top_k,
+                    "top_p": top_p,
+                    "repetition_penalty": repetition_penalty,
+                    "repetition_window": repetition_window,
+                    "max_chars": max_chars,
+                    "apply_watermark": apply_watermark,
+                    "phoneme_dict": phoneme_dict,
+                }
+            )
+            return module.np.zeros(4800, dtype=module.np.float32)
+
+    monkeypatch.setitem(sys.modules, "vieneu", types.SimpleNamespace(Vieneu=lambda **_kwargs: FakeVieneuClient()))
+    monkeypatch.setattr(module, "MODEL_DIR", str(tmp_path / "models"))
+    module.engine = module.VieNeuEngine()
+    client = TestClient(module.app)
+
+    response = client.post(
+        "/v1/audio/speech",
+        json={
+            "input": "Xin chào [cười].\n\nHôm nay trời đẹp.",
+            "voice": "Thục Đoan",
+            "speed": 1.25,
+            "sample_rate": 24000,
+            "temperature": 0.9,
+            "top_k": 30,
+            "top_p": 0.92,
+            "repetition_penalty": 1.15,
+            "repetition_window": 40,
+            "max_chars": 200,
+            "denoise": False,
+            "use_ref_codes": False,
+            "apply_watermark": False,
+            "phoneme_dict": {"chánh": "tʃˈeɜɲ"},
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.headers["x-sample-rate"] == "24000"
+    assert response.headers["x-vieneu-ignored"] == "speed"
+    assert captured["text"] == "Xin chào [cười].\n\nHôm nay trời đẹp."
+    assert captured["temperature"] == 0.9
+    assert captured["top_k"] == 30
+    assert captured["top_p"] == 0.92
+    assert captured["repetition_penalty"] == 1.15
+    assert captured["repetition_window"] == 40
+    assert captured["max_chars"] == 200
+    assert captured["denoise"] is False
+    assert captured["use_ref_codes"] is False
+    assert captured["apply_watermark"] is False
+    assert captured["phoneme_dict"] == {"chánh": "tʃˈeɜɲ"}
+
+    with wave.open(io.BytesIO(response.content), "rb") as wav:
+        assert wav.getframerate() == 24000
+        assert wav.getnchannels() == 1
+        assert wav.getnframes() == 2400
+
+
+def test_validate_text_preserves_paragraph_newlines(monkeypatch):
+    module = load_app(monkeypatch)
+    cleaned = module.validate_text("  Xin   chào [cười]  \r\n\r\n\r\n  Đoạn   hai.  ")
+    assert cleaned == "Xin chào [cười]\n\nĐoạn hai."
+
+
+def test_batch_speech_endpoint_uses_infer_batch(monkeypatch, tmp_path):
+    module = load_app(monkeypatch)
+    captured = {}
+
+    class FakeVieneuClient:
+        sample_rate = 48000
+
+        def list_preset_voices(self):
+            return [("Thục Đoan (Nữ - Miền Nam)", "Thục Đoan")]
+
+        def get_preset_voice(self, voice_name=None):
+            return {"name": voice_name}
+
+        def infer_batch(self, texts, voice=None, batch_size=None, **_kwargs):
+            captured["texts"] = texts
+            captured["batch_size"] = batch_size
+            return [module.np.zeros(2400, dtype=module.np.float32) for _ in texts]
+
+    monkeypatch.setitem(sys.modules, "vieneu", types.SimpleNamespace(Vieneu=lambda **_kwargs: FakeVieneuClient()))
+    monkeypatch.setattr(module, "MODEL_DIR", str(tmp_path / "models"))
+    module.engine = module.VieNeuEngine()
+    client = TestClient(module.app)
+
+    response = client.post(
+        "/v1/audio/speech/batch",
+        json={
+            "inputs": ["Câu một", "Câu hai"],
+            "voice": "Thục Đoan",
+            "batch_size": 8,
+            "response_format": "wav",
+        },
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert captured["texts"] == ["Câu một", "Câu hai"]
+    assert captured["batch_size"] == 8
+    assert body["count"] == 2
+    assert body["sample_rate"] == 48000
+    for item in body["items"]:
+        raw = base64.b64decode(item["audio_base64"])
+        assert raw.startswith(b"RIFF")
+
+
+def test_conversation_endpoint_stitches_multi_speaker_turns(monkeypatch):
+    module = load_app(monkeypatch)
+    client = TestClient(module.app)
+
+    response = client.post(
+        "/v1/audio/conversation",
+        json={
+            "turns": [
+                {"voice": "Thục Đoan", "text": "Xin chào bạn! [cười]"},
+                {"voice": "Minh Đức", "text": "Chào bạn, hôm nay thế nào?", "pause_ms": 200},
+                {"voice": "Thục Đoan", "text": "Mình rất khỏe."},
+            ],
+            "default_pause_ms": 300,
+            "response_format": "wav",
+            "sample_rate": 48000,
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "audio/wav"
+    assert response.headers["x-turn-count"] == "3"
+    assert response.headers["x-sample-rate"] == "48000"
+    with wave.open(io.BytesIO(response.content), "rb") as wav:
+        assert wav.getframerate() == 48000
+        # 3 turns (each >= 0.25s = 12000 frames) + 300ms + 200ms pauses = >= 60000 frames
+        assert wav.getnframes() >= 55000
+
+
+def test_voice_enrollment_lifecycle_and_preset_protection(monkeypatch):
+    module = load_app(monkeypatch)
+    client = TestClient(module.app)
+    ref_b64 = base64.b64encode(module.pcm_to_wav(b"\x00\x00" * 480, 48000)).decode("ascii")
+
+    # Reject built-in preset name
+    conflict = client.post(
+        "/v1/voices",
+        json={"name": "Thục Đoan", "ref_audio_base64": ref_b64},
+    )
+    assert conflict.status_code == 409
+
+    # Enroll custom voice
+    created = client.post(
+        "/v1/voices",
+        json={
+            "name": "GiongTest",
+            "description": "Giong doc thu nghiem",
+            "ref_audio_base64": ref_b64,
+            "denoise": True,
+        },
+    )
+    assert created.status_code == 201
+    assert created.json()["source"] == "custom"
+
+    # Appears in GET /v1/voices and works for synthesis
+    listed = client.get("/v1/voices").json()["data"]
+    assert any(v["name"] == "GiongTest" and v["source"] == "custom" for v in listed)
+
+    synth = client.post("/v1/audio/speech", json={"input": "Thử giọng mới", "voice": "GiongTest"})
+    assert synth.status_code == 200
+
+    # Built-in preset cannot be deleted
+    del_preset = client.delete("/v1/voices/Thục Đoan")
+    assert del_preset.status_code == 400
+
+    # Custom voice can be deleted
+    deleted = client.delete("/v1/voices/GiongTest")
+    assert deleted.status_code == 200
+    assert deleted.json()["deleted"] is True
+    assert not any(v["name"] == "GiongTest" for v in client.get("/v1/voices").json()["data"])
+
+
+def test_denoise_endpoint_returns_wav(monkeypatch):
+    module = load_app(monkeypatch)
+    client = TestClient(module.app)
+    raw_wav = module.pcm_to_wav(b"\x10\x00" * 1000, 48000)
+    ref_b64 = base64.b64encode(raw_wav).decode("ascii")
+
+    response = client.post("/v1/audio/denoise", json={"ref_audio_base64": ref_b64})
+
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "audio/wav"
+    assert response.headers["x-sample-rate"] == "44100"
+    assert response.content.startswith(b"RIFF")
+
+
+def test_phoneme_dict_endpoints_and_merge(monkeypatch, tmp_path):
+    module = load_app(monkeypatch)
+    captured = {}
+
+    class FakeVieneuClient:
+        sample_rate = 48000
+
+        def list_preset_voices(self):
+            return [("Thục Đoan (Nữ - Miền Nam)", "Thục Đoan")]
+
+        def get_preset_voice(self, voice_name=None):
+            return {"name": voice_name}
+
+        def infer(self, text, voice=None, phoneme_dict=None, **_kwargs):
+            captured["phoneme_dict"] = phoneme_dict
+            return module.np.zeros(2400, dtype=module.np.float32)
+
+    monkeypatch.setitem(sys.modules, "vieneu", types.SimpleNamespace(Vieneu=lambda **_kwargs: FakeVieneuClient()))
+    monkeypatch.setattr(module, "MODEL_DIR", str(tmp_path / "models"))
+    module.engine = module.VieNeuEngine()
+    client = TestClient(module.app)
+
+    put_resp = client.put(
+        "/v1/phoneme-dict",
+        json={"entries": {"VieNeu": "viˈiːnuː", "chánh": "server_ipa"}},
+    )
+    assert put_resp.status_code == 200
+    assert put_resp.json()["count"] == 2
+
+    get_resp = client.get("/v1/phoneme-dict")
+    assert get_resp.status_code == 200
+    assert get_resp.json()["entries"]["VieNeu"] == "viˈiːnuː"
+
+    speech_resp = client.post(
+        "/v1/audio/speech",
+        json={
+            "input": "Xin chào VieNeu",
+            "voice": "Thục Đoan",
+            "phoneme_dict": {"chánh": "request_ipa"},
+        },
+    )
+    assert speech_resp.status_code == 200
+    assert captured["phoneme_dict"] == {"VieNeu": "viˈiːnuː", "chánh": "request_ipa"}
+
+
+def test_real_engine_constructor_forwards_env_options(monkeypatch, tmp_path):
+    module = load_app(monkeypatch)
+    captured = {}
+
+    class FakeVieneuClient:
+        sample_rate = 48000
+
+    def fake_vieneu(**kwargs):
+        captured.update(kwargs)
+        return FakeVieneuClient()
+
+    monkeypatch.setitem(sys.modules, "vieneu", types.SimpleNamespace(Vieneu=fake_vieneu))
+    monkeypatch.setattr(module, "MODEL_DIR", str(tmp_path / "models"))
+    monkeypatch.setattr(module, "BACKEND", "onnx")
+    monkeypatch.setattr(module, "PRECISION", "int8")
+    monkeypatch.setattr(module, "MAX_BATCH_SIZE", 16)
+    monkeypatch.setattr(module, "MAX_STREAMS", 8)
+    monkeypatch.setattr(module, "BABBLE_RETRIES", 3)
+
+    engine = module.VieNeuEngine()
+
+    assert engine.native_sample_rate == 48000
+    assert captured["backend"] == "onnx"
+    assert captured["precision"] == "int8"
+    assert captured["max_batch_size"] == 16
+    assert captured["max_streams"] == 8
+    assert captured["babble_retries"] == 3
+
+
+def test_webui_root_and_static_assets_served(monkeypatch):
+    module = load_app(monkeypatch)
+    client = TestClient(module.app)
+
+    root_resp = client.get("/")
+    assert root_resp.status_code == 200
+    assert "text/html" in root_resp.headers["content-type"]
+    assert "VieNeu TTS Studio" in root_resp.text
+    assert "/static/app.js" in root_resp.text
+
+    for asset in ("/static/styles.css", "/static/api.js", "/static/audio.js", "/static/app.js"):
+        asset_resp = client.get(asset)
+        assert asset_resp.status_code == 200
+        assert len(asset_resp.content) > 0
+
+
+def test_audio_to_pcm_normalizes_int16_numpy_arrays(monkeypatch, tmp_path):
+    module = load_app(monkeypatch)
+
+    class FakeVieneuClient:
+        sample_rate = 48000
+
+    monkeypatch.setitem(sys.modules, "vieneu", types.SimpleNamespace(Vieneu=lambda **_kwargs: FakeVieneuClient()))
+    monkeypatch.setattr(module, "MODEL_DIR", str(tmp_path / "models"))
+    engine = module.VieNeuEngine()
+
+    pcm = engine._audio_to_pcm(module.np.array([16384, -16384], dtype=module.np.int16), 48000)
+    samples = module.np.frombuffer(pcm, dtype="<i2")
+    assert 16000 <= samples[0] <= 16500
+    assert -16500 <= samples[1] <= -16000
+
+
+def test_voice_description_allows_punctuation_and_middle_dot(monkeypatch):
+    module = load_app(monkeypatch)
+    client = TestClient(module.app)
+    ref_b64 = base64.b64encode(module.pcm_to_wav(b"\x00\x00" * 480, 48000)).decode("ascii")
+
+    resp = client.post(
+        "/v1/voices",
+        json={
+            "name": "GiongMienNam",
+            "description": "Nam · Miền Nam · Tự nhiên",
+            "ref_audio_base64": ref_b64,
+            "persist": False,
+        },
+    )
+    assert resp.status_code == 201
+    assert resp.json()["description"] == "Nam · Miền Nam · Tự nhiên"
+
+
+def test_multipart_missing_returns_501_not_500(monkeypatch):
+    module = load_app(monkeypatch)
+
+    async def fake_form(self):
+        raise AssertionError('The `python-multipart` library must be installed to use "form".')
+
+    monkeypatch.setattr(module.Request, "form", fake_form)
+    client = TestClient(module.app)
+
+    resp = client.post(
+        "/v1/voices",
+        headers={"content-type": "multipart/form-data; boundary=test"},
+        content=b"--test--\r\n",
+    )
+    assert resp.status_code == 501
+
+
+def test_custom_voices_persist_and_reload_metadata(monkeypatch, tmp_path):
+    module = load_app(monkeypatch)
+    meta_target = tmp_path / "custom_voices.json"
+    monkeypatch.setattr(module, "CUSTOM_VOICES_PATH", str(meta_target))
+    client = TestClient(module.app)
+    ref_b64 = base64.b64encode(module.pcm_to_wav(b"\x00\x00" * 480, 48000)).decode("ascii")
+
+    resp = client.post(
+        "/v1/voices",
+        json={
+            "name": "GiongLuuLai",
+            "description": "Kể chuyện",
+            "ref_audio_base64": ref_b64,
+            "persist": True,
+        },
+    )
+    assert resp.status_code == 201
+    assert meta_target.with_suffix(".meta.json").is_file()
+
+    reloaded = module._load_initial_custom_voices()
+    assert "GiongLuuLai" in reloaded
+    assert reloaded["GiongLuuLai"]["description"] == "Kể chuyện"
+
+
+def test_ref_audio_allowlist_blocks_outside_path(monkeypatch, tmp_path):
+    module = load_app(monkeypatch)
+    allowed_dir = tmp_path / "allowed"
+    allowed_dir.mkdir()
+    outside_wav = tmp_path / "outside.wav"
+    outside_wav.write_bytes(module.pcm_to_wav(b"\x00\x00" * 480, 48000))
+    monkeypatch.setattr(module, "ALLOWED_REF_DIR", str(allowed_dir))
+    client = TestClient(module.app)
+
+    resp = client.post(
+        "/v1/audio/speech",
+        json={"input": "Thử allowlist", "ref_audio": str(outside_wav)},
+    )
+    assert resp.status_code == 403

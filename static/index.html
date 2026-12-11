@@ -1,0 +1,593 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>VieNeu TTS Studio</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+  <script type="module" src="/static/app.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+            <rect x="1.5" y="6" width="2" height="4" rx="1" fill="currentColor" />
+            <rect x="5" y="3" width="2" height="10" rx="1" fill="currentColor" />
+            <rect x="8.5" y="1.5" width="2" height="13" rx="1" fill="currentColor" />
+            <rect x="12" y="4.5" width="2" height="7" rx="1" fill="currentColor" />
+          </svg>
+        </span>
+        <h1 class="brand-title">VieNeu TTS Studio</h1>
+        <span id="model-badge" class="pill mono">v3turbo · 48 kHz</span>
+      </div>
+
+      <div class="topbar-actions">
+        <span id="health-pill" class="pill" aria-live="polite">
+          <span class="pill-dot" aria-hidden="true"></span>
+          <span id="health-text">Đang kết nối...</span>
+        </span>
+        <button id="apikey-toggle" type="button" class="btn btn-sm" aria-expanded="false" aria-controls="apikey-popover">
+          API Key
+        </button>
+        <button id="theme-toggle" type="button" class="btn btn-sm" aria-label="Đổi giao diện Sáng hoặc Tối">
+          Giao diện: Sáng
+        </button>
+
+        <div id="apikey-popover" class="popover" role="dialog" aria-label="Cấu hình TTS API Key" hidden>
+          <label class="field-label" for="apikey-input">Bearer Token (TTS_API_KEY)</label>
+          <input id="apikey-input" class="input mono" type="password" placeholder="Để trống nếu server không đặt auth" autocomplete="off" />
+          <div class="row" style="margin-top: 0.625rem; justify-content: flex-end;">
+            <button id="apikey-clear" type="button" class="btn btn-sm">Xóa</button>
+            <button id="apikey-save" type="button" class="btn btn-primary btn-sm">Lưu vào phiên</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="tabbar-wrap">
+      <nav class="tabbar" role="tablist" aria-label="Khu vực làm việc VieNeu TTS">
+        <button id="tab-speech" type="button" class="tab-btn" role="tab" aria-selected="true" aria-controls="panel-speech" data-tab="speech">Tổng hợp</button>
+        <button id="tab-conversation" type="button" class="tab-btn" role="tab" aria-selected="false" aria-controls="panel-conversation" data-tab="conversation">Hội thoại</button>
+        <button id="tab-batch" type="button" class="tab-btn" role="tab" aria-selected="false" aria-controls="panel-batch" data-tab="batch">Hàng loạt</button>
+        <button id="tab-voices" type="button" class="tab-btn" role="tab" aria-selected="false" aria-controls="panel-voices" data-tab="voices">Giọng nói &amp; Lọc nhiễu</button>
+        <button id="tab-system" type="button" class="tab-btn" role="tab" aria-selected="false" aria-controls="panel-system" data-tab="system">Từ điển &amp; Hệ thống</button>
+      </nav>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <!-- TAB 1: SPEECH STUDIO -->
+    <section id="panel-speech" data-od-id="speech-studio" class="panel" role="tabpanel" aria-labelledby="tab-speech">
+      <div class="grid-workbench">
+        <div class="stack">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">Kịch bản &amp; Sắc thái biểu cảm</h2>
+                <p class="section-sub">Hỗ trợ song ngữ Anh-Việt, xuống dòng để ngắt đoạn tự nhiên và thẻ cảm xúc thử nghiệm.</p>
+              </div>
+              <span id="speech-char-count" class="pill mono">0 ký tự</span>
+            </div>
+
+            <label class="sr-only" for="speech-text">Văn bản cần đọc</label>
+            <textarea id="speech-text" class="textarea" rows="6" placeholder="Ví dụ: Xin chào! [cười] Hôm nay chúng ta thử nghiệm VieNeu-TTS v3 Turbo ở tần số 48 kHz với English code-switching.&#10;&#10;Xuống dòng để tạo khoảng nghỉ tự nhiên giữa các đoạn."></textarea>
+
+            <div class="row-between" style="margin-top: 0.625rem;">
+              <div id="emotion-tag-bar" class="chip-bar" aria-label="Chèn nhanh thẻ cảm xúc">
+                <span class="section-sub">Chèn thẻ:</span>
+                <button type="button" class="chip" data-tag="[cười]" title="Tiếng cười / bật cười">[cười]</button>
+                <button type="button" class="chip" data-tag="[thở dài]" title="Tiếng thở dài">[thở dài]</button>
+                <button type="button" class="chip" data-tag="[hắng giọng]" title="Tiếng hắng giọng">[hắng giọng]</button>
+              </div>
+              <button id="speech-sample-btn" type="button" class="btn btn-sm">Điền câu mẫu</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h2 class="card-title">Chọn giọng đọc</h2>
+              <span id="voice-count-badge" class="pill mono">0 giọng</span>
+            </div>
+
+            <div class="row" style="margin-bottom: 0.625rem;">
+              <input id="voice-search" class="input" type="search" placeholder="Tìm theo tên, vùng miền, phong cách..." aria-label="Tìm kiếm giọng đọc" style="flex: 1 1 200px;" />
+              <div id="voice-filter-bar" class="chip-bar" role="group" aria-label="Lọc giọng theo vùng miền hoặc nguồn">
+                <button type="button" class="filter-chip" data-filter="all" aria-pressed="true">Tất cả</button>
+                <button type="button" class="filter-chip" data-filter="custom" aria-pressed="false">Custom</button>
+                <button type="button" class="filter-chip" data-filter="north" aria-pressed="false">Bắc</button>
+                <button type="button" class="filter-chip" data-filter="central" aria-pressed="false">Trung</button>
+                <button type="button" class="filter-chip" data-filter="south" aria-pressed="false">Nam</button>
+              </div>
+            </div>
+
+            <label class="field-label" for="speech-voice">Giọng đọc</label>
+            <select id="speech-voice" class="select"></select>
+            <p id="speech-voice-meta" class="section-sub" style="margin-top: 0.4375rem;"></p>
+
+            <details id="clone-details" class="disclosure" style="margin-top: 0.75rem;">
+              <summary>
+                <span>Nhân bản giọng tức thì (Voice Cloning 3-8 giây)</span>
+                <span id="clone-active-pill" class="pill" hidden>Đang dùng clip mẫu</span>
+              </summary>
+
+              <div class="stack" style="gap: 0.625rem;">
+                <div class="row">
+                  <span class="file-btn-wrap">
+                    <label class="btn btn-sm" for="clone-file" style="cursor: pointer;">Chọn file audio mẫu</label>
+                    <input id="clone-file" type="file" accept="audio/*" class="sr-only" />
+                  </span>
+                  <button id="clone-record-btn" type="button" class="btn btn-sm">Ghi âm micro</button>
+                  <button id="clone-clear-btn" type="button" class="btn btn-sm" disabled>Xóa clip</button>
+                  <span id="clone-clip-name" class="section-sub mono">Chưa chọn clip mẫu</span>
+                </div>
+                <audio id="clone-preview" controls hidden></audio>
+                <div class="row">
+                  <label class="checkbox-row">
+                    <input id="clone-denoise" type="checkbox" checked />
+                    <span>Tự động lọc nhiễu (denoise)</span>
+                  </label>
+                  <label class="checkbox-row">
+                    <input id="clone-use-ref-codes" type="checkbox" checked />
+                    <span>Giữ ngữ điệu clip mẫu (use_ref_codes)</span>
+                  </label>
+                </div>
+              </div>
+            </details>
+          </div>
+        </div>
+
+        <div class="stack">
+          <div class="card">
+            <div class="card-header">
+              <h2 class="card-title">Đầu ra &amp; Streaming thời gian thực</h2>
+              <div class="segmented" role="group" aria-label="Endpoint API">
+                <button type="button" data-endpoint="/v1/audio/speech" aria-pressed="true">/v1/audio/speech</button>
+                <button type="button" data-endpoint="/tts" aria-pressed="false">/tts</button>
+              </div>
+            </div>
+
+            <div class="row-between" style="margin-bottom: 0.75rem;">
+              <div class="segmented" id="delivery-mode-group" role="group" aria-label="Chế độ phát">
+                <button type="button" data-delivery="sync" aria-pressed="true">Chuẩn (Sync)</button>
+                <button type="button" data-delivery="stream" aria-pressed="false">Streaming Audio</button>
+                <button type="button" data-delivery="sse" aria-pressed="false">SSE Events</button>
+              </div>
+
+              <div class="row">
+                <button id="speech-submit" type="button" class="btn btn-primary">Tổng hợp (Ctrl+Enter)</button>
+                <button id="speech-stop" type="button" class="btn" disabled>Dừng</button>
+              </div>
+            </div>
+
+            <div class="waveform-box">
+              <canvas id="waveform-canvas" width="600" height="56" aria-label="Biểu đồ sóng âm đầu ra"></canvas>
+              <div class="row-between" style="margin-top: 0.375rem;">
+                <span id="speech-status" class="section-sub" aria-live="polite">Sẵn sàng tổng hợp</span>
+                <span id="speech-ignored-badge" class="pill pill-warn mono" hidden></span>
+              </div>
+            </div>
+
+            <div class="telemetry-grid" style="margin-top: 0.75rem;">
+              <div class="metric-cell">
+                <div class="metric-label">TTFA</div>
+                <div id="metric-ttfa" class="metric-value">-</div>
+              </div>
+              <div class="metric-cell">
+                <div class="metric-label">Tổng xử lý</div>
+                <div id="metric-total-ms" class="metric-value">-</div>
+              </div>
+              <div class="metric-cell">
+                <div class="metric-label">Thời lượng</div>
+                <div id="metric-duration" class="metric-value">-</div>
+              </div>
+              <div class="metric-cell">
+                <div class="metric-label">RTF</div>
+                <div id="metric-rtf" class="metric-value">-</div>
+              </div>
+              <div class="metric-cell">
+                <div class="metric-label">Sample Rate</div>
+                <div id="metric-sr" class="metric-value">48000 Hz</div>
+              </div>
+              <div class="metric-cell">
+                <div class="metric-label">Kích thước</div>
+                <div id="metric-bytes" class="metric-value">-</div>
+              </div>
+            </div>
+
+            <div style="margin-top: 0.75rem;">
+              <audio id="speech-audio" controls></audio>
+            </div>
+            <div class="row-between" style="margin-top: 0.5rem;">
+              <span class="section-sub">File đầu ra giữ chất lượng PCM 16-bit mono</span>
+              <a id="speech-download" class="btn btn-sm" href="#" download="vieneu-output.wav" aria-disabled="true">Tải file</a>
+            </div>
+          </div>
+
+          <details id="advanced-details" class="disclosure card" style="background: var(--surface);">
+            <summary>
+              <span>Thông số Inference nâng cao</span>
+              <span class="section-sub mono">Sampling · Sample Rate · Phoneme Dict</span>
+            </summary>
+
+            <div class="stack" style="gap: 0.75rem;">
+              <div class="form-grid">
+                <div>
+                  <label class="field-label" for="opt-sample-rate">Sample Rate (Hz)</label>
+                  <select id="opt-sample-rate" class="select mono">
+                    <option value="48000" selected>48000 (Gốc v3 Turbo)</option>
+                    <option value="44100">44100</option>
+                    <option value="24000">24000 (Xiaozhi)</option>
+                    <option value="22050">22050</option>
+                    <option value="16000">16000</option>
+                    <option value="8000">8000</option>
+                  </select>
+                </div>
+                <div>
+                  <label class="field-label" for="opt-format">Định dạng</label>
+                  <select id="opt-format" class="select mono">
+                    <option value="wav" selected>wav</option>
+                    <option value="pcm">pcm</option>
+                  </select>
+                </div>
+                <div>
+                  <label class="field-label" for="opt-temperature">Temperature (0-2)</label>
+                  <input id="opt-temperature" class="input mono" type="number" step="0.05" min="0" max="2" value="0.8" />
+                </div>
+                <div>
+                  <label class="field-label" for="opt-top-k">Top K (1-1024)</label>
+                  <input id="opt-top-k" class="input mono" type="number" step="1" min="1" max="1024" value="25" />
+                </div>
+                <div>
+                  <label class="field-label" for="opt-top-p">Top P (0-1)</label>
+                  <input id="opt-top-p" class="input mono" type="number" step="0.01" min="0.05" max="1" value="0.95" />
+                </div>
+                <div>
+                  <label class="field-label" for="opt-rep-penalty">Repetition Penalty</label>
+                  <input id="opt-rep-penalty" class="input mono" type="number" step="0.05" min="1" max="2" value="1.2" />
+                </div>
+                <div>
+                  <label class="field-label" for="opt-rep-window">Repetition Window</label>
+                  <input id="opt-rep-window" class="input mono" type="number" step="1" min="1" max="1024" placeholder="Mặc định SDK" />
+                </div>
+                <div>
+                  <label class="field-label" for="opt-max-chars">Max Chars / Chunk</label>
+                  <input id="opt-max-chars" class="input mono" type="number" step="16" min="64" max="512" value="256" />
+                </div>
+              </div>
+
+              <div class="row">
+                <label class="checkbox-row">
+                  <input id="opt-watermark" type="checkbox" checked />
+                  <span>Áp dụng Audio Watermark (apply_watermark)</span>
+                </label>
+              </div>
+
+              <div>
+                <label class="field-label" for="opt-phoneme-json">Ghi đè phát âm cho request này (JSON: {"từ": "IPA"})</label>
+                <textarea id="opt-phoneme-json" class="textarea textarea-sm mono" rows="2" placeholder='{"VieNeu": "viˈiːnuː"}'></textarea>
+              </div>
+
+              <details class="disclosure">
+                <summary>
+                  <span>Tùy chọn riêng cho mode v3nano / speed</span>
+                  <span class="section-sub">Chỉ gửi khi nhập</span>
+                </summary>
+                <div class="form-grid">
+                  <div>
+                    <label class="field-label" for="opt-speed">Speed (bỏ qua trên v3turbo)</label>
+                    <input id="opt-speed" class="input mono" type="number" step="0.05" min="0.25" max="4" value="1.0" />
+                  </div>
+                  <div>
+                    <label class="field-label" for="opt-steps">Steps (v3nano)</label>
+                    <input id="opt-steps" class="input mono" type="number" min="1" max="64" placeholder="16" />
+                  </div>
+                  <div>
+                    <label class="field-label" for="opt-cfg">CFG (v3nano)</label>
+                    <input id="opt-cfg" class="input mono" type="number" step="0.1" min="0" max="10" placeholder="3.0" />
+                  </div>
+                  <div>
+                    <label class="field-label" for="opt-sway">Sway (v3nano)</label>
+                    <input id="opt-sway" class="input mono" type="number" step="0.1" min="-2" max="2" placeholder="-1.0" />
+                  </div>
+                  <div>
+                    <label class="field-label" for="opt-seed">Seed</label>
+                    <input id="opt-seed" class="input mono" type="number" step="1" placeholder="Ngẫu nhiên" />
+                  </div>
+                </div>
+              </details>
+            </div>
+          </details>
+
+          <div class="card">
+            <div class="card-header">
+              <h2 class="card-title">Lịch sử trong phiên</h2>
+              <button id="history-clear-btn" type="button" class="btn btn-sm">Xóa lịch sử</button>
+            </div>
+            <div id="speech-history" class="history-list">
+              <div class="empty-state">Chưa có bản thu nào trong phiên này. Nhấn Tổng hợp để bắt đầu.</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 2: CONVERSATION / PODCAST -->
+    <section id="panel-conversation" data-od-id="conversation-studio" class="panel" role="tabpanel" aria-labelledby="tab-conversation" hidden>
+      <div class="stack">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">Hội thoại nhiều giọng nói (Conversation / Podcast)</h2>
+              <p class="section-sub">Server tự gom batch các lượt cùng người nói trên GPU và ghép nối với khoảng nghỉ tùy chỉnh.</p>
+            </div>
+            <div class="row">
+              <button id="conv-sample-btn" type="button" class="btn btn-sm">Nạp kịch bản mẫu</button>
+              <button id="conv-add-btn" type="button" class="btn btn-sm">+ Thêm lượt</button>
+              <button id="conv-submit-btn" type="button" class="btn btn-primary btn-sm">Tạo hội thoại</button>
+            </div>
+          </div>
+
+          <div class="form-grid" style="margin-bottom: 0.875rem;">
+            <div>
+              <label class="field-label" for="conv-pause">Khoảng nghỉ mặc định (ms)</label>
+              <input id="conv-pause" class="input mono" type="number" min="0" max="10000" step="50" value="350" />
+            </div>
+            <div>
+              <label class="field-label" for="conv-sample-rate">Sample Rate (Hz)</label>
+              <select id="conv-sample-rate" class="select mono">
+                <option value="48000" selected>48000</option>
+                <option value="44100">44100</option>
+                <option value="24000">24000</option>
+                <option value="16000">16000</option>
+              </select>
+            </div>
+            <div>
+              <label class="field-label" for="conv-format">Định dạng</label>
+              <select id="conv-format" class="select mono">
+                <option value="wav" selected>wav</option>
+                <option value="pcm">pcm</option>
+              </select>
+            </div>
+          </div>
+
+          <div id="conv-turns" class="stack" style="gap: 0.625rem;"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2 class="card-title">Kết quả hội thoại</h2>
+            <span id="conv-metrics" class="pill mono">Chưa chạy</span>
+          </div>
+          <audio id="conv-audio" controls></audio>
+          <div class="row" style="margin-top: 0.5rem; justify-content: flex-end;">
+            <a id="conv-download" class="btn btn-sm" href="#" download="vieneu-conversation.wav" aria-disabled="true">Tải hội thoại</a>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 3: BATCH SYNTHESIS -->
+    <section id="panel-batch" data-od-id="batch-synthesis" class="panel" role="tabpanel" aria-labelledby="tab-batch" hidden>
+      <div class="stack">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">Tổng hợp hàng loạt (Batch Inference)</h2>
+              <p class="section-sub">Mỗi dòng là một câu/đoạn độc lập, chạy qua <code class="mono">infer_batch()</code> trên một giọng chung.</p>
+            </div>
+            <span id="batch-line-count" class="pill mono">0 câu</span>
+          </div>
+
+          <div class="form-grid" style="margin-bottom: 0.75rem;">
+            <div>
+              <label class="field-label" for="batch-voice">Giọng chung</label>
+              <select id="batch-voice" class="select"></select>
+            </div>
+            <div>
+              <label class="field-label" for="batch-size">Batch size</label>
+              <input id="batch-size" class="input mono" type="number" min="1" max="128" value="16" />
+            </div>
+            <div>
+              <label class="field-label" for="batch-sample-rate">Sample Rate (Hz)</label>
+              <select id="batch-sample-rate" class="select mono">
+                <option value="48000" selected>48000</option>
+                <option value="24000">24000</option>
+                <option value="16000">16000</option>
+              </select>
+            </div>
+          </div>
+
+          <label class="field-label" for="batch-texts">Danh sách văn bản (mỗi dòng 1 câu)</label>
+          <textarea id="batch-texts" class="textarea" rows="5" placeholder="Xin chào cả nhà! [cười]&#10;Hôm nay hệ thống hỗ trợ xuất âm thanh 48 kHz mượt mà.&#10;Cảm ơn bạn đã sử dụng VieNeu TTS."></textarea>
+
+          <div class="row-between" style="margin-top: 0.75rem;">
+            <span id="batch-summary" class="section-sub mono">Sẵn sàng</span>
+            <button id="batch-submit-btn" type="button" class="btn btn-primary">Chạy Batch</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2 class="card-title">Danh sách âm thanh đã sinh</h2>
+          </div>
+          <div id="batch-results" class="empty-state">Chưa có kết quả batch.</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 4: VOICES & DENOISE -->
+    <section id="panel-voices" data-od-id="voices-and-denoise" class="panel" role="tabpanel" aria-labelledby="tab-voices" hidden>
+      <div class="stack">
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">Đăng ký giọng clone lâu dài</h2>
+                <p class="section-sub">Lưu speaker profile vào server để gọi lại theo tên như preset voice.</p>
+              </div>
+            </div>
+            <div class="stack" style="gap: 0.625rem;">
+              <div>
+                <label class="field-label" for="enroll-name">Tên giọng (không trùng preset)</label>
+                <input id="enroll-name" class="input" type="text" placeholder="Ví dụ: GiongStudio01" />
+              </div>
+              <div>
+                <label class="field-label" for="enroll-desc">Mô tả ngắn</label>
+                <input id="enroll-desc" class="input" type="text" placeholder="Nam · Miền Nam · Tự nhiên" />
+              </div>
+              <div class="row">
+                <span class="file-btn-wrap">
+                  <label class="btn btn-sm" for="enroll-file" style="cursor: pointer;">Chọn clip mẫu (3-8s)</label>
+                  <input id="enroll-file" type="file" accept="audio/*" class="sr-only" />
+                </span>
+                <button id="enroll-record-btn" type="button" class="btn btn-sm">Ghi âm micro</button>
+                <span id="enroll-file-name" class="section-sub mono">Chưa chọn file</span>
+              </div>
+              <div class="row">
+                <label class="checkbox-row">
+                  <input id="enroll-denoise" type="checkbox" checked />
+                  <span>Lọc nhiễu trước khi trích xuất</span>
+                </label>
+                <label class="checkbox-row">
+                  <input id="enroll-persist" type="checkbox" checked />
+                  <span>Lưu ra đĩa (custom_voices.json)</span>
+                </label>
+              </div>
+              <div class="row" style="justify-content: flex-end;">
+                <button id="enroll-submit-btn" type="button" class="btn btn-primary">Lưu giọng mới</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">Công cụ lọc nhiễu độc lập (Denoise)</h2>
+                <p class="section-sub">Làm sạch clip ghi âm đầu vào về chuẩn 44.1 kHz mono để nghe so sánh A/B.</p>
+              </div>
+            </div>
+            <div class="stack" style="gap: 0.625rem;">
+              <div class="row">
+                <span class="file-btn-wrap">
+                  <label class="btn btn-sm" for="denoise-file" style="cursor: pointer;">Chọn file nhiễu</label>
+                  <input id="denoise-file" type="file" accept="audio/*" class="sr-only" />
+                </span>
+                <span id="denoise-file-name" class="section-sub mono">Chưa chọn file</span>
+                <button id="denoise-submit-btn" type="button" class="btn btn-primary btn-sm" style="margin-left: auto;">Lọc nhiễu</button>
+              </div>
+              <div>
+                <span class="field-label">Bản gốc</span>
+                <audio id="denoise-orig-audio" controls></audio>
+              </div>
+              <div>
+                <div class="row-between">
+                  <span class="field-label">Sau lọc nhiễu</span>
+                  <a id="denoise-download" class="btn btn-sm" href="#" download="cleaned.wav" aria-disabled="true">Tải bản sạch</a>
+                </div>
+                <audio id="denoise-clean-audio" controls></audio>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2 class="card-title">Thư viện giọng đọc</h2>
+            <div class="row">
+              <input id="library-search" class="input input-search-sm" type="search" placeholder="Lọc theo tên hoặc vùng..." aria-label="Tìm trong thư viện giọng" />
+              <div id="library-filter-bar" class="chip-bar" role="group" aria-label="Lọc nguồn giọng">
+                <button type="button" class="filter-chip" data-lib-filter="all" aria-pressed="true">Tất cả</button>
+                <button type="button" class="filter-chip" data-lib-filter="custom" aria-pressed="false">Custom</button>
+                <button type="button" class="filter-chip" data-lib-filter="preset" aria-pressed="false">Preset</button>
+              </div>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Tên giọng</th>
+                  <th>Mô tả / Phong cách</th>
+                  <th>Vùng / Giới tính</th>
+                  <th>Nguồn</th>
+                  <th>Thao tác</th>
+                </tr>
+              </thead>
+              <tbody id="voices-table-body"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 5: PHONEME DICT & SYSTEM -->
+    <section id="panel-system" data-od-id="phoneme-dict-and-system" class="panel" role="tabpanel" aria-labelledby="tab-system" hidden>
+      <div class="stack">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">Từ điển phát âm toàn cục (Phoneme Dictionary)</h2>
+              <p class="section-sub">Tự động áp dụng cho mọi request (tham số riêng trong request sẽ ghi đè nếu trùng từ).</p>
+            </div>
+            <div class="row">
+              <button id="dict-reload-btn" type="button" class="btn btn-sm">Tải lại</button>
+              <button id="dict-save-btn" type="button" class="btn btn-primary btn-sm">Lưu lên server</button>
+            </div>
+          </div>
+
+          <div class="row" style="margin-bottom: 0.75rem;">
+            <input id="dict-word" class="input" type="text" placeholder="Từ gốc (vd: VieNeu)" aria-label="Từ gốc" style="flex: 1 1 180px;" />
+            <input id="dict-ipa" class="input mono" type="text" placeholder="Phiên âm IPA (vd: viˈiːnuː)" aria-label="Phiên âm IPA" style="flex: 1 1 220px;" />
+            <button id="dict-add-btn" type="button" class="btn btn-sm">+ Thêm mục</button>
+          </div>
+
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Từ gốc</th>
+                  <th>Phiên âm IPA</th>
+                  <th>Thao tác</th>
+                </tr>
+              </thead>
+              <tbody id="dict-table-body"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">Thông số hệ thống &amp; Benchmark</h2>
+              <p class="section-sub">Kiểm tra cấu hình thực tế từ <code class="mono">/health</code>, <code class="mono">/v1/models</code> và chạy đo hiệu năng.</p>
+            </div>
+            <button id="bench-run-btn" type="button" class="btn btn-primary btn-sm">Chạy Benchmark</button>
+          </div>
+
+          <div id="system-specs-grid" class="telemetry-grid" style="margin-bottom: 0.875rem;"></div>
+
+          <div class="form-grid" style="margin-bottom: 0.75rem;">
+            <div>
+              <label class="field-label" for="bench-sample-rate">Sample Rate Benchmark</label>
+              <select id="bench-sample-rate" class="select mono">
+                <option value="48000" selected>48000 Hz</option>
+                <option value="24000">24000 Hz</option>
+              </select>
+            </div>
+            <div>
+              <label class="field-label" for="bench-text">Câu test tùy chọn (để trống dùng bộ mặc định)</label>
+              <input id="bench-text" class="input" type="text" placeholder="Mặc định 3 câu: ngắn, dài, song ngữ En-Vi" />
+            </div>
+          </div>
+
+          <div id="bench-results" class="empty-state">Chưa chạy benchmark.</div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <div id="toast-region" class="toast-region" role="status" aria-live="polite"></div>
+</body>
+</html>

@@ -6,6 +6,7 @@ TTS:
     model: vieneu-v3-turbo
     voice: Thục Đoan (Nữ - Miền Nam)
     format: wav
+    # Server defaults to 48000 Hz; set VIENEU_SAMPLE_RATE=24000 or pass sample_rate: 24000 if Xiaozhi expects 24 kHz.
     output_dir: tmp/
 
   VieNeuIndexStream:

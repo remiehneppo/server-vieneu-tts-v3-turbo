@@ -47,8 +47,8 @@ if [ "$IS_ROCM" = true ]; then
   echo "Installing PyTorch for ROCm 6.0..."
   "${PIP_CMD[@]}" torch==2.4.1+rocm6.0 torchaudio==2.4.1+rocm6.0 --index-url https://download.pytorch.org/whl/rocm6.0
 elif [ "$IS_CUDA" = true ]; then
-  echo "Installing PyTorch for CUDA..."
-  "${PIP_CMD[@]}" torch torchaudio --index-url https://download.pytorch.org/whl/cu124
+  echo "Installing PyTorch for CUDA 12.8..."
+  "${PIP_CMD[@]}" torch==2.8.0 torchaudio==2.8.0 --index-url https://download.pytorch.org/whl/cu128
 fi
 
 echo "Installing server requirements..."
