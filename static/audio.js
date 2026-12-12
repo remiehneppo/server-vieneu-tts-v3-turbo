@@ -41,6 +41,15 @@ export function encodePcm16ToWav(pcmBytes, sampleRate) {
   return new Blob([buffer], { type: "audio/wav" });
 }
 
+export async function createPlayableAudioBlob(blob, format, sampleRate) {
+  if (!blob) return null;
+  if (String(format || "wav").toLowerCase() === "wav") {
+    return blob;
+  }
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  return encodePcm16ToWav(bytes, sampleRate || 48000);
+}
+
 export function blobToBase64(blob) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -105,6 +114,63 @@ export class WaveformVisualizer {
     ctx.moveTo(0, Math.floor(height / 2) + 0.5);
     ctx.lineTo(width, Math.floor(height / 2) + 0.5);
     ctx.stroke();
+  }
+
+  drawFromPcm16(pcmBytes) {
+    const { canvas, ctx } = this;
+    if (!ctx) return;
+    if (!pcmBytes || pcmBytes.length < 2) {
+      this.drawIdle();
+      return;
+    }
+    this.refreshColors();
+
+    const width = canvas.width;
+    const height = canvas.height;
+    ctx.clearRect(0, 0, width, height);
+    ctx.fillStyle = this._accentColor;
+
+    const sampleCount = Math.floor(pcmBytes.length / 2);
+    const view = new DataView(pcmBytes.buffer, pcmBytes.byteOffset, sampleCount * 2);
+    const bars = 64;
+    const samplesPerBar = Math.max(1, Math.floor(sampleCount / bars));
+    const barW = Math.max(2, Math.floor(width / bars) - 2);
+    // Stride inside large clips so scanning long audio stays within <2ms
+    const stride = Math.max(1, Math.floor(samplesPerBar / 64));
+
+    for (let i = 0; i < bars; i++) {
+      let peak = 0;
+      const start = i * samplesPerBar;
+      const end = Math.min(sampleCount, start + samplesPerBar);
+      for (let j = start; j < end; j += stride) {
+        const amp = Math.abs(view.getInt16(j * 2, true)) / 32768;
+        if (amp > peak) peak = amp;
+      }
+      const barH = Math.max(3, Math.round(peak * (height - 8)));
+      const x = Math.round((i / bars) * width);
+      const y = Math.round((height - barH) / 2);
+      ctx.fillRect(x, y, barW, barH);
+    }
+  }
+
+  async drawFromBlob(blob, format = "wav") {
+    if (!blob) {
+      this.drawIdle();
+      return;
+    }
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    let pcm = bytes;
+    const isWav =
+      String(format).toLowerCase() === "wav" ||
+      (bytes.length >= 12 &&
+        bytes[0] === 0x52 &&
+        bytes[1] === 0x49 &&
+        bytes[2] === 0x46 &&
+        bytes[3] === 0x46);
+    if (isWav && bytes.length > 44) {
+      pcm = bytes.subarray(44);
+    }
+    this.drawFromPcm16(pcm);
   }
 
   _loop() {
@@ -214,6 +280,11 @@ export class RealtimePcmPlayer {
     this.nextTime = startAt + buffer.duration;
   }
 
+  remainingMs() {
+    if (this.stopped || !this.ctx) return 0;
+    return Math.max(0, (this.nextTime - this.ctx.currentTime) * 1000);
+  }
+
   toWavBlob() {
     return encodePcm16ToWav(concatUint8Arrays(this.chunks), this.sampleRate);
   }
@@ -258,9 +329,11 @@ export class MicRecorder {
     this.buffers = [];
     this.sampleRate = 48000;
     this.recording = false;
+    this._timerId = null;
+    this._startedAt = 0;
   }
 
-  async start() {
+  async start({ onTick } = {}) {
     this.buffers = [];
     this.stream = await navigator.mediaDevices.getUserMedia({ audio: true });
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
@@ -276,10 +349,22 @@ export class MicRecorder {
     this.source.connect(this.processor);
     this.processor.connect(this.ctx.destination);
     this.recording = true;
+    this._startedAt = performance.now();
+    if (typeof onTick === "function") {
+      onTick(0);
+      this._timerId = setInterval(() => {
+        if (!this.recording) return;
+        onTick((performance.now() - this._startedAt) / 1000);
+      }, 200);
+    }
   }
 
   async stop() {
     this.recording = false;
+    if (this._timerId) {
+      clearInterval(this._timerId);
+      this._timerId = null;
+    }
     try {
       if (this.processor) {
         this.processor.onaudioprocess = null;

@@ -35,15 +35,24 @@ async function parseError(response) {
   let msg = `HTTP ${response.status}`;
   try {
     const text = await response.text();
-    if (!text) return msg;
-    const data = JSON.parse(text);
-    if (data && data.detail) {
-      return typeof data.detail === "string" ? data.detail : JSON.stringify(data.detail);
+    if (text) {
+      try {
+        const data = JSON.parse(text);
+        if (data && data.detail) {
+          msg = typeof data.detail === "string" ? data.detail : JSON.stringify(data.detail);
+        } else {
+          msg = text;
+        }
+      } catch {
+        msg = text;
+      }
     }
-    return text;
   } catch {
-    return msg;
+    // Keep HTTP status fallback
   }
+  const err = new Error(msg);
+  err.status = response.status;
+  return err;
 }
 
 async function fetchJson(url, options = {}) {
@@ -52,7 +61,7 @@ async function fetchJson(url, options = {}) {
     headers: authHeaders(options.headers || {}),
   });
   if (!res.ok) {
-    throw new Error(await parseError(res));
+    throw await parseError(res);
   }
   return res.json();
 }
@@ -70,24 +79,6 @@ export function getVoices() {
 }
 
 export async function enrollVoice({ name, description, blob, denoise = true, persist = true }) {
-  if (blob instanceof File) {
-    const form = new FormData();
-    form.append("name", name);
-    form.append("description", description || "");
-    form.append("denoise", String(denoise));
-    form.append("persist", String(persist));
-    form.append("file", blob);
-    const res = await fetch("/v1/voices", {
-      method: "POST",
-      headers: authHeaders(),
-      body: form,
-    });
-    if (res.ok) return res.json();
-    if (res.status !== 501) {
-      throw new Error(await parseError(res));
-    }
-  }
-
   const base64 = await blobToBase64(blob);
   return fetchJson("/v1/voices", {
     method: "POST",
@@ -102,32 +93,14 @@ export async function enrollVoice({ name, description, blob, denoise = true, per
   });
 }
 
-export function deleteVoice(name) {
-  return fetchJson(`/v1/voices/${encodeURIComponent(name)}`, {
+export function deleteVoice(name, persist = true) {
+  const qs = `persist=${persist ? "true" : "false"}`;
+  return fetchJson(`/v1/voices/${encodeURIComponent(name)}?${qs}`, {
     method: "DELETE",
   });
 }
 
 export async function denoiseAudio({ blob }) {
-  if (blob instanceof File) {
-    const form = new FormData();
-    form.append("file", blob);
-    const res = await fetch("/v1/audio/denoise", {
-      method: "POST",
-      headers: authHeaders(),
-      body: form,
-    });
-    if (res.ok) {
-      return {
-        blob: await res.blob(),
-        sampleRate: Number(res.headers.get("X-Sample-Rate") || "44100"),
-      };
-    }
-    if (res.status !== 501) {
-      throw new Error(await parseError(res));
-    }
-  }
-
   const base64 = await blobToBase64(blob);
   const res = await fetch("/v1/audio/denoise", {
     method: "POST",
@@ -135,7 +108,7 @@ export async function denoiseAudio({ blob }) {
     body: JSON.stringify({ ref_audio_base64: base64 }),
   });
   if (!res.ok) {
-    throw new Error(await parseError(res));
+    throw await parseError(res);
   }
   return {
     blob: await res.blob(),
@@ -152,7 +125,7 @@ export async function speechSync(endpoint, payload, signal) {
     signal,
   });
   if (!res.ok) {
-    throw new Error(await parseError(res));
+    throw await parseError(res);
   }
   const blob = await res.blob();
   return {
@@ -161,6 +134,7 @@ export async function speechSync(endpoint, payload, signal) {
     sampleRate: Number(res.headers.get("X-Sample-Rate") || payload.sample_rate || 48000),
     synthesisMs: Number(res.headers.get("X-Synthesis-Ms") || 0) || null,
     ignored: res.headers.get("X-VieNeu-Ignored") || "",
+    requestId: res.headers.get("X-Request-Id") || "",
   };
 }
 
@@ -173,13 +147,15 @@ export async function speechStreamAudio(endpoint, payload, { signal, onChunk, on
     signal,
   });
   if (!res.ok) {
-    throw new Error(await parseError(res));
+    throw await parseError(res);
   }
 
   const sampleRate = Number(res.headers.get("X-Sample-Rate") || payload.sample_rate || 48000);
   const ignored = res.headers.get("X-VieNeu-Ignored") || "";
+  const requestId = res.headers.get("X-Request-Id") || "";
+  const synthesisMs = Number(res.headers.get("X-Synthesis-Ms") || 0) || null;
   if (onMeta) {
-    onMeta({ sampleRate, ignored });
+    onMeta({ sampleRate, ignored, requestId });
   }
 
   const reader = res.body.getReader();
@@ -220,6 +196,8 @@ export async function speechStreamAudio(endpoint, payload, { signal, onChunk, on
     elapsedMs: performance.now() - t0,
     sampleRate,
     ignored,
+    requestId,
+    synthesisMs,
   };
 }
 
@@ -232,13 +210,15 @@ export async function speechStreamSSE(payload, { signal, onDelta, onDone, onMeta
     signal,
   });
   if (!res.ok) {
-    throw new Error(await parseError(res));
+    throw await parseError(res);
   }
 
   const sampleRate = Number(res.headers.get("X-Sample-Rate") || payload.sample_rate || 48000);
   const ignored = res.headers.get("X-VieNeu-Ignored") || "";
+  const requestId = res.headers.get("X-Request-Id") || "";
+  const synthesisMs = Number(res.headers.get("X-Synthesis-Ms") || 0) || null;
   if (onMeta) {
-    onMeta({ sampleRate, ignored });
+    onMeta({ sampleRate, ignored, requestId });
   }
 
   const reader = res.body.getReader();
@@ -295,6 +275,8 @@ export async function speechStreamSSE(payload, { signal, onDelta, onDone, onMeta
     elapsedMs: performance.now() - t0,
     sampleRate,
     ignored,
+    requestId,
+    synthesisMs,
     donePayload,
   };
 }
@@ -317,7 +299,7 @@ export async function speechConversation(payload, signal) {
     signal,
   });
   if (!res.ok) {
-    throw new Error(await parseError(res));
+    throw await parseError(res);
   }
   return {
     blob: await res.blob(),
@@ -325,6 +307,7 @@ export async function speechConversation(payload, signal) {
     sampleRate: Number(res.headers.get("X-Sample-Rate") || payload.sample_rate || 48000),
     synthesisMs: Number(res.headers.get("X-Synthesis-Ms") || 0) || null,
     turnCount: Number(res.headers.get("X-Turn-Count") || payload.turns.length),
+    requestId: res.headers.get("X-Request-Id") || "",
   };
 }
 
@@ -351,4 +334,55 @@ export function runBenchmark(payload, signal) {
 
 export function getLastBenchmark() {
   return fetchJson("/benchmark/last");
+}
+
+/* -------------------------------------------------------------------------- */
+/* Developer API Inspector Helpers                                            */
+/* -------------------------------------------------------------------------- */
+
+function sanitizeValue(value) {
+  if (Array.isArray(value)) {
+    return value.map((item) => sanitizeValue(item));
+  }
+  if (value && typeof value === "object") {
+    const out = {};
+    for (const [key, val] of Object.entries(value)) {
+      if (val === undefined) continue;
+      if (key === "ref_audio_base64" && typeof val === "string" && val.length > 0) {
+        out[key] = "<BASE64_AUDIO_DATA>";
+      } else {
+        out[key] = sanitizeValue(val);
+      }
+    }
+    return out;
+  }
+  return value;
+}
+
+export function sanitizePayloadForDisplay(payload) {
+  return sanitizeValue(payload || {});
+}
+
+function shellEscapeSingle(text) {
+  return String(text).replaceAll("'", "'\\''");
+}
+
+export function buildCurlSnippet(endpoint, payload, { includeAuth = false } = {}) {
+  const origin = typeof window !== "undefined" && window.location?.origin
+    ? window.location.origin
+    : "http://127.0.0.1:8004";
+  const cleanPayload = sanitizePayloadForDisplay(payload);
+  const isStreaming = Boolean(cleanPayload.stream || cleanPayload.stream_format === "sse");
+  const isBinaryAudio = ["/v1/audio/speech", "/tts", "/v1/audio/conversation"].includes(endpoint);
+  const fmt = (cleanPayload.response_format || cleanPayload.format || (endpoint === "/tts" ? "pcm" : "wav")).toLowerCase();
+
+  const lines = [`curl -sS${isStreaming ? " -N" : ""} ${origin}${endpoint} \\`];
+  if (includeAuth || getApiKey()) {
+    lines.push('  -H "Authorization: Bearer $TTS_API_KEY" \\');
+  }
+  lines.push('  -H "Content-Type: application/json" \\');
+  const jsonBody = JSON.stringify(cleanPayload, null, 2);
+  const suffix = isBinaryAudio && cleanPayload.stream_format !== "sse" ? ` -o output.${fmt}` : "";
+  lines.push(`  -d '${shellEscapeSingle(jsonBody)}'${suffix}`);
+  return lines.join("\n");
 }

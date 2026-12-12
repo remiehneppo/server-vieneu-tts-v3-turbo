@@ -675,7 +675,18 @@ def test_webui_root_and_static_assets_served(monkeypatch):
     assert "VieNeu TTS Studio" in root_resp.text
     assert "/static/app.js" in root_resp.text
 
-    for asset in ("/static/styles.css", "/static/api.js", "/static/audio.js", "/static/app.js"):
+    for asset in (
+        "/static/styles.css",
+        "/static/api.js",
+        "/static/audio.js",
+        "/static/state.js",
+        "/static/app.js",
+        "/static/ui/speech.js",
+        "/static/ui/conversation.js",
+        "/static/ui/batch.js",
+        "/static/ui/voices.js",
+        "/static/ui/system.js",
+    ):
         asset_resp = client.get(asset)
         assert asset_resp.status_code == 200
         assert len(asset_resp.content) > 0
