@@ -86,7 +86,7 @@ export function renderPhonemeDictTable() {
       btn.disabled = true;
       try {
         const res = await api.speechSync("/v1/audio/speech", {
-          model: "vieneu-v3-turbo",
+          model: state.health?.model || "vieneu-v3-turbo",
           input: word,
           voice: state.selectedVoice || $("speech-voice")?.value || undefined,
           response_format: "wav",
@@ -458,14 +458,17 @@ export function initSystemPanel() {
     setSystemTabActive(isSystemActive);
   });
 
-  $("bench-run-btn").addEventListener("click", runSystemBenchmark);
-  $("bench-inspect-btn")?.addEventListener("click", () => {
+  const inspectBenchmark = () => {
     uiHooks.openApiInspector?.({
       title: "Benchmark API (/benchmark)",
       endpoint: "/benchmark",
       payload: buildBenchmarkPayload(),
     });
-  });
+  };
+  uiHooks.inspectHandlers.system = inspectBenchmark;
+
+  $("bench-run-btn").addEventListener("click", runSystemBenchmark);
+  $("bench-inspect-btn")?.addEventListener("click", inspectBenchmark);
 
   loadLastBenchmark();
 }

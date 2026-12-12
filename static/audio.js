@@ -70,21 +70,35 @@ export class WaveformVisualizer {
     this.analyser = null;
     this.rafId = null;
     this._data = null;
-    this._accentColor = "#0f9d58";
+    this._peaks = null;
+    this._progress = 0;
+    this._accentColor = "#e05a1b";
+    this._unplayedColor = "#b8bec6";
     this._borderColor = "#999";
     this.refreshColors();
     this.drawIdle();
   }
 
   refreshColors() {
-    const styles = getComputedStyle(document.documentElement);
-    this._accentColor = styles.getPropertyValue("--accent").trim() || "#0f9d58";
-    this._borderColor = styles.getPropertyValue("--border-strong").trim() || "#999";
+    const resolve = (varName, fallback) => {
+      const target = this.canvas;
+      if (!target || !target.isConnected) return fallback;
+      const prev = target.style.color;
+      target.style.color = `var(${varName})`;
+      const resolved = getComputedStyle(target).color;
+      target.style.color = prev;
+      return resolved || fallback;
+    };
+    this._accentColor = resolve("--accent", "#c2410c");
+    this._unplayedColor = resolve("--bar-unplayed", "#a1a1aa");
+    this._borderColor = resolve("--border-strong", "#71717a");
   }
 
   attachAnalyser(analyser) {
     this.analyser = analyser;
     this._data = new Uint8Array(analyser.frequencyBinCount);
+    this._peaks = null;
+    this._progress = 0;
     this.refreshColors();
     if (!this.rafId) {
       this._loop();
@@ -98,12 +112,32 @@ export class WaveformVisualizer {
       cancelAnimationFrame(this.rafId);
       this.rafId = null;
     }
-    this.drawIdle();
+    this.redraw();
+  }
+
+  setProgress(ratio) {
+    const clamped = Math.max(0, Math.min(1, Number(ratio) || 0));
+    if (Math.abs(clamped - this._progress) < 0.002 && this._peaks) return;
+    this._progress = clamped;
+    if (!this.analyser && this._peaks) {
+      this.renderStaticPeaks();
+    }
+  }
+
+  redraw() {
+    if (this.analyser) return;
+    if (this._peaks) {
+      this.renderStaticPeaks();
+    } else {
+      this.drawIdle();
+    }
   }
 
   drawIdle() {
     const { canvas, ctx } = this;
     if (!ctx) return;
+    this._peaks = null;
+    this._progress = 0;
     this.refreshColors();
     const width = canvas.width;
     const height = canvas.height;
@@ -116,6 +150,34 @@ export class WaveformVisualizer {
     ctx.stroke();
   }
 
+  renderStaticPeaks() {
+    const { canvas, ctx, _peaks } = this;
+    if (!ctx || !_peaks) return;
+    this.refreshColors();
+    const width = canvas.width;
+    const height = canvas.height;
+    ctx.clearRect(0, 0, width, height);
+
+    const bars = _peaks.length;
+    const barW = Math.max(3, Math.floor(width / bars) - 3);
+    for (let i = 0; i < bars; i++) {
+      const peak = _peaks[i];
+      const barH = Math.max(3, Math.round(peak * (height - 6)));
+      const x = Math.round((i / bars) * width);
+      const y = Math.round((height - barH) / 2);
+      ctx.fillStyle = this._progress > 0 && i / bars <= this._progress
+        ? this._accentColor
+        : this._unplayedColor;
+      ctx.fillRect(x, y, barW, barH);
+    }
+
+    if (this._progress > 0 && this._progress < 1) {
+      const playheadX = Math.round(width * this._progress);
+      ctx.fillStyle = this._accentColor;
+      ctx.fillRect(playheadX, 0, 2, height);
+    }
+  }
+
   drawFromPcm16(pcmBytes) {
     const { canvas, ctx } = this;
     if (!ctx) return;
@@ -123,20 +185,14 @@ export class WaveformVisualizer {
       this.drawIdle();
       return;
     }
-    this.refreshColors();
-
-    const width = canvas.width;
-    const height = canvas.height;
-    ctx.clearRect(0, 0, width, height);
-    ctx.fillStyle = this._accentColor;
 
     const sampleCount = Math.floor(pcmBytes.length / 2);
     const view = new DataView(pcmBytes.buffer, pcmBytes.byteOffset, sampleCount * 2);
-    const bars = 64;
+    const bars = 72;
     const samplesPerBar = Math.max(1, Math.floor(sampleCount / bars));
-    const barW = Math.max(2, Math.floor(width / bars) - 2);
     // Stride inside large clips so scanning long audio stays within <2ms
     const stride = Math.max(1, Math.floor(samplesPerBar / 64));
+    const peaks = new Float32Array(bars);
 
     for (let i = 0; i < bars; i++) {
       let peak = 0;
@@ -146,11 +202,11 @@ export class WaveformVisualizer {
         const amp = Math.abs(view.getInt16(j * 2, true)) / 32768;
         if (amp > peak) peak = amp;
       }
-      const barH = Math.max(3, Math.round(peak * (height - 8)));
-      const x = Math.round((i / bars) * width);
-      const y = Math.round((height - barH) / 2);
-      ctx.fillRect(x, y, barW, barH);
+      peaks[i] = peak;
     }
+    this._peaks = peaks;
+    this._progress = 0;
+    this.renderStaticPeaks();
   }
 
   async drawFromBlob(blob, format = "wav") {
@@ -398,5 +454,186 @@ export class MicRecorder {
     }
     this.buffers = [];
     return encodePcm16ToWav(pcmBytes, this.sampleRate);
+  }
+}
+
+const TRANSPORT_RATES = [1.0, 1.25, 1.5, 0.75];
+
+function fmtClock(sec) {
+  const safe = Math.max(0, Math.floor(Number(sec) || 0));
+  const mins = String(Math.floor(safe / 60)).padStart(2, "0");
+  const secs = String(safe % 60).padStart(2, "0");
+  return `${mins}:${secs}`;
+}
+
+export class AudioTransportController {
+  constructor({
+    audioEl,
+    playBtn,
+    playIcon,
+    waveformWrap,
+    canvas,
+    timeEl,
+    rateBtn,
+    downloadLink,
+    pcmNoteEl,
+    onBeforePlay,
+  }) {
+    this.audioEl = audioEl;
+    this.playBtn = playBtn;
+    this.playIcon = playIcon;
+    this.waveformWrap = waveformWrap;
+    this.visualizer = canvas ? new WaveformVisualizer(canvas) : null;
+    this.timeEl = timeEl;
+    this.rateBtn = rateBtn;
+    this.downloadLink = downloadLink;
+    this.pcmNoteEl = pcmNoteEl;
+    this.onBeforePlay = onBeforePlay || null;
+    this._rateIdx = 0;
+
+    this._bindEvents();
+    this.updatePlayVisual(false);
+    this.updateTime();
+  }
+
+  _bindEvents() {
+    const audio = this.audioEl;
+    if (!audio) return;
+
+    this.playBtn?.addEventListener("click", async () => {
+      if (!audio.src) return;
+      if (audio.paused) {
+        if (this.onBeforePlay) await this.onBeforePlay();
+        audio.play().catch(() => {});
+      } else {
+        audio.pause();
+      }
+    });
+
+    audio.addEventListener("play", () => this.updatePlayVisual(true));
+    audio.addEventListener("pause", () => this.updatePlayVisual(false));
+    audio.addEventListener("ended", () => {
+      this.updatePlayVisual(false);
+      this.updateTime();
+    });
+    audio.addEventListener("loadedmetadata", () => this.updateTime());
+    audio.addEventListener("timeupdate", () => this.updateTime());
+
+    this.waveformWrap?.addEventListener("click", (ev) => {
+      if (!audio.src) return;
+      const rect = this.waveformWrap.getBoundingClientRect();
+      if (rect.width <= 0) return;
+      this.scrubToRatio((ev.clientX - rect.left) / rect.width);
+    });
+
+    this.waveformWrap?.addEventListener("keydown", (ev) => {
+      if (!audio.src || !Number.isFinite(audio.duration) || audio.duration <= 0) return;
+      const curRatio = audio.currentTime / audio.duration;
+      if (ev.key === "ArrowRight") {
+        ev.preventDefault();
+        this.scrubToRatio(curRatio + 0.05);
+      } else if (ev.key === "ArrowLeft") {
+        ev.preventDefault();
+        this.scrubToRatio(curRatio - 0.05);
+      } else if (ev.key === "Home") {
+        ev.preventDefault();
+        this.scrubToRatio(0);
+      } else if (ev.key === "End") {
+        ev.preventDefault();
+        this.scrubToRatio(1);
+      }
+    });
+
+    this.rateBtn?.addEventListener("click", () => {
+      this._rateIdx = (this._rateIdx + 1) % TRANSPORT_RATES.length;
+      const r = TRANSPORT_RATES[this._rateIdx];
+      this.rateBtn.textContent = `${r}×`;
+      audio.playbackRate = r;
+    });
+  }
+
+  scrubToRatio(ratio) {
+    const audio = this.audioEl;
+    if (!audio || !Number.isFinite(audio.duration) || audio.duration <= 0) return;
+    const clamped = Math.max(0, Math.min(1, ratio));
+    audio.currentTime = clamped * audio.duration;
+    this.updateTime();
+  }
+
+  updatePlayVisual(playing) {
+    if (this.playBtn) {
+      this.playBtn.setAttribute("aria-label", playing ? "Tạm dừng audio" : "Phát audio");
+    }
+    if (this.playIcon) {
+      this.playIcon.innerHTML = playing
+        ? '<rect x="3.5" y="3" width="3.2" height="10" rx="0.8" /><rect x="9.3" y="3" width="3.2" height="10" rx="0.8" />'
+        : '<path d="M4.5 3.2l8 4.8-8 4.8V3.2z" />';
+    }
+  }
+
+  updateTime() {
+    const audio = this.audioEl;
+    if (!audio) return;
+    const cur = Number.isFinite(audio.currentTime) ? audio.currentTime : 0;
+    const dur = Number.isFinite(audio.duration) ? audio.duration : 0;
+    const text = `${fmtClock(cur)} / ${fmtClock(dur)}`;
+    if (this.timeEl) this.timeEl.textContent = text;
+    const pct = dur > 0 ? Math.min(1, Math.max(0, cur / dur)) : 0;
+    this.visualizer?.setProgress(pct);
+    if (this.waveformWrap) {
+      this.waveformWrap.setAttribute("aria-valuenow", String(Math.round(pct * 100)));
+      this.waveformWrap.setAttribute("aria-valuetext", text);
+    }
+  }
+
+  setPlayable(enabled) {
+    if (this.playBtn) this.playBtn.disabled = !enabled;
+  }
+
+  async load({ playbackUrl, downloadUrl, downloadName, format = "wav", blob = null, autoplay = false } = {}) {
+    if (this.audioEl) {
+      this.audioEl.pause();
+      this.audioEl.src = playbackUrl || "";
+      this.audioEl.playbackRate = TRANSPORT_RATES[this._rateIdx];
+    }
+    if (this.pcmNoteEl) {
+      this.pcmNoteEl.hidden = format !== "pcm";
+    }
+    if (this.downloadLink) {
+      if (downloadUrl) {
+        this.downloadLink.href = downloadUrl;
+        if (downloadName) this.downloadLink.download = downloadName;
+        this.downloadLink.setAttribute("aria-disabled", "false");
+      } else {
+        this.downloadLink.href = "#";
+        this.downloadLink.setAttribute("aria-disabled", "true");
+      }
+    }
+    this.setPlayable(Boolean(playbackUrl));
+    this.updatePlayVisual(false);
+    this.updateTime();
+    if (this.visualizer && blob) {
+      await this.visualizer.drawFromBlob(blob, format);
+    }
+    if (autoplay && this.audioEl && playbackUrl) {
+      this.audioEl.play().catch(() => {});
+    }
+  }
+
+  reset() {
+    if (this.audioEl) {
+      this.audioEl.pause();
+      this.audioEl.removeAttribute("src");
+      this.audioEl.load();
+    }
+    if (this.pcmNoteEl) this.pcmNoteEl.hidden = true;
+    if (this.downloadLink) {
+      this.downloadLink.href = "#";
+      this.downloadLink.setAttribute("aria-disabled", "true");
+    }
+    this.setPlayable(false);
+    this.updatePlayVisual(false);
+    this.visualizer?.drawIdle();
+    this.updateTime();
   }
 }

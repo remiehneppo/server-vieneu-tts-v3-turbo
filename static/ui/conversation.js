@@ -1,5 +1,5 @@
 import * as api from "../api.js";
-import { blobToBase64, createPlayableAudioBlob } from "../audio.js";
+import { AudioTransportController, blobToBase64, createPlayableAudioBlob } from "../audio.js";
 import {
   $,
   escapeHtml,
@@ -11,6 +11,8 @@ import {
   state,
   uiHooks,
 } from "../state.js";
+
+let convTransport = null;
 
 function updateConversationCounters() {
   const pill = $("conv-count-pill");
@@ -44,16 +46,34 @@ export function renderConversationTurns() {
   container.innerHTML = state.turns
     .map((turn, idx) => {
       const hasClone = Boolean(turn.refBlob);
+      const isAlt = idx % 2 === 1;
+      const pauseConnector =
+        idx < state.turns.length - 1
+          ? `
+          <div class="pause-connector">
+            <span class="pause-line" aria-hidden="true"></span>
+            <label class="pause-pill mono" for="turn-pause-${idx}">
+              <span>Nghỉ sau lượt #${idx + 1}</span>
+              <input id="turn-pause-${idx}" class="input input-compact mono" type="number" min="0" max="10000" step="50" value="${turn.pause_ms ?? 350}" data-turn-pause="${idx}" />
+              <span>ms</span>
+            </label>
+            <span class="pause-line" aria-hidden="true"></span>
+          </div>`
+          : "";
       return `
-      <div class="turn-card" data-turn-index="${idx}">
+      <div class="turn-card ${isAlt ? "speaker-alt" : ""}" data-turn-index="${idx}">
         <div class="row-between">
           <div class="row">
-            <span class="pill mono">Lượt #${idx + 1}</span>
+            <span class="pill ${isAlt ? "pill-ok" : "pill-accent"} mono">Lượt #${idx + 1}</span>
             ${hasClone ? `<span class="pill pill-accent mono">${escapeHtml(turn.refName || "Clone clip")}</span>` : ""}
           </div>
           <div class="row">
-            <label class="section-sub" for="turn-pause-${idx}">Nghỉ (ms):</label>
-            <input id="turn-pause-${idx}" class="input input-compact mono" type="number" min="0" max="10000" step="50" value="${turn.pause_ms ?? 350}" data-turn-pause="${idx}" />
+            ${
+              idx === state.turns.length - 1
+                ? `<label class="section-sub" for="turn-pause-${idx}">Nghỉ cuối (ms):</label>
+                   <input id="turn-pause-${idx}" class="input input-compact mono" type="number" min="0" max="10000" step="50" value="${turn.pause_ms ?? 350}" data-turn-pause="${idx}" />`
+                : ""
+            }
             <button type="button" class="btn btn-sm" data-turn-dup="${idx}" title="Nhân đôi lượt này">Nhân đôi</button>
             <button type="button" class="btn btn-sm" data-turn-up="${idx}" aria-label="Đưa lượt ${idx + 1} lên" ${idx === 0 ? "disabled" : ""}>↑</button>
             <button type="button" class="btn btn-sm" data-turn-down="${idx}" aria-label="Đưa lượt ${idx + 1} xuống" ${idx === state.turns.length - 1 ? "disabled" : ""}>↓</button>
@@ -82,7 +102,7 @@ export function renderConversationTurns() {
           <button type="button" class="chip" data-turn-tag="[thở dài]" data-turn-idx="${idx}">[thở dài]</button>
           <button type="button" class="chip" data-turn-tag="[hắng giọng]" data-turn-idx="${idx}">[hắng giọng]</button>
         </div>
-      </div>`;
+      </div>${pauseConnector}`;
     })
     .join("");
 
@@ -287,15 +307,14 @@ async function runConversation() {
     state.convDownloadUrl = downloadUrl;
     state.convPlaybackUrl = playbackUrl;
 
-    const audioEl = $("conv-audio");
-    audioEl.src = playbackUrl;
-    audioEl.play().catch(() => {});
-    $("conv-pcm-note").hidden = fmt !== "pcm";
-
-    const dl = $("conv-download");
-    dl.href = downloadUrl;
-    dl.download = `vieneu-conversation.${fmt}`;
-    dl.setAttribute("aria-disabled", "false");
+    await convTransport?.load({
+      playbackUrl,
+      downloadUrl,
+      downloadName: `vieneu-conversation.${fmt}`,
+      format: fmt,
+      blob: res.blob,
+      autoplay: true,
+    });
 
     const synText = res.synthesisMs ? ` · GPU ${Math.round(res.synthesisMs)} ms` : "";
     const reqText = res.requestId ? ` · ${res.requestId}` : "";
@@ -332,6 +351,19 @@ export function onConversationServerUpdate() {
 }
 
 export function initConversation() {
+  convTransport = new AudioTransportController({
+    audioEl: $("conv-audio"),
+    playBtn: $("conv-play-btn"),
+    playIcon: $("conv-play-icon"),
+    waveformWrap: $("conv-waveform-wrap"),
+    canvas: $("conv-waveform-canvas"),
+    timeEl: $("conv-time"),
+    rateBtn: $("conv-rate-btn"),
+    downloadLink: $("conv-download"),
+    pcmNoteEl: $("conv-pcm-note"),
+  });
+  uiHooks.themeListeners.push(() => convTransport?.visualizer?.redraw());
+
   state.turns = [
     { voice: "Thục Đoan", text: "Xin chào mọi người! [cười] Hôm nay chúng ta cùng thử tính năng hội thoại nhiều giọng.", pause_ms: 350 },
     { voice: "Minh Đức", text: "Nghe mượt mà và tự nhiên lắm! Giọng đọc có thể xen kẽ Bắc và Nam dễ dàng.", pause_ms: 350 },
@@ -361,9 +393,7 @@ export function initConversation() {
     renderConversationTurns();
   });
 
-  $("conv-submit-btn").addEventListener("click", runConversation);
-  $("conv-stop-btn").addEventListener("click", stopConversation);
-  $("conv-inspect-btn").addEventListener("click", async () => {
+  const inspectConv = async () => {
     try {
       const payload = await buildConversationPayload({ includeCloneData: false });
       uiHooks.openApiInspector?.({
@@ -374,7 +404,12 @@ export function initConversation() {
     } catch (err) {
       showToast(err.message, "error");
     }
-  });
+  };
+  uiHooks.inspectHandlers.conversation = inspectConv;
+
+  $("conv-submit-btn").addEventListener("click", runConversation);
+  $("conv-stop-btn").addEventListener("click", stopConversation);
+  $("conv-inspect-btn").addEventListener("click", inspectConv);
 
   // Quick Script Import dialog
   const dialog = $("script-import-dialog");

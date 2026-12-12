@@ -54,12 +54,16 @@ export const state = {
   voicePreviewCache: new Map(),
   activePreviewAudio: null,
   activePreviewBtn: null,
+  activeTab: "speech",
 };
 
 export const uiHooks = {
   switchTab: null,
   openApiKeyPopover: null,
   openApiInspector: null,
+  openTuningDrawer: null,
+  themeListeners: [],
+  inspectHandlers: {},
   refreshServerState: null,
   selectSpeechVoice: null,
   setSpeechCloneClip: null,
@@ -299,7 +303,7 @@ export async function previewVoice(voiceName, triggerBtn) {
     let url = state.voicePreviewCache.get(voiceName);
     if (!url) {
       const res = await api.speechSync("/v1/audio/speech", {
-        model: "vieneu-v3-turbo",
+        model: state.health?.model || "vieneu-v3-turbo",
         input: "Xin chào, đây là giọng đọc mẫu của hệ thống VieNeu.",
         voice: voiceName,
         response_format: "wav",

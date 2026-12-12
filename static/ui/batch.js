@@ -375,9 +375,7 @@ export function initBatch() {
 
   $("batch-clone-clear")?.addEventListener("click", clearBatchCloneClip);
 
-  $("batch-submit-btn").addEventListener("click", runBatch);
-  $("batch-stop-btn").addEventListener("click", stopBatch);
-  $("batch-inspect-btn")?.addEventListener("click", () => {
+  const inspectBatch = () => {
     try {
       const payload = buildBatchPayload({ includeCloneData: false });
       uiHooks.openApiInspector?.({
@@ -388,7 +386,12 @@ export function initBatch() {
     } catch (err) {
       showToast(err.message, "error");
     }
-  });
+  };
+  uiHooks.inspectHandlers.batch = inspectBatch;
+
+  $("batch-submit-btn").addEventListener("click", runBatch);
+  $("batch-stop-btn").addEventListener("click", stopBatch);
+  $("batch-inspect-btn")?.addEventListener("click", inspectBatch);
 
   updateBatchCounters();
 }

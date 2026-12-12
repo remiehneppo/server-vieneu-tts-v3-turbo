@@ -1,7 +1,7 @@
 import * as api from "../api.js";
 import {
+  AudioTransportController,
   RealtimePcmPlayer,
-  WaveformVisualizer,
   blobToBase64,
   createPlayableAudioBlob,
 } from "../audio.js";
@@ -44,11 +44,53 @@ const INFERENCE_PRESETS = {
   story: { ...DEFAULT_INFERENCE, temperature: 0.95, top_k: 35, top_p: 0.96, repetition_penalty: 1.15 },
 };
 
-let visualizer = null;
+let transport = null;
 let serverWatermarkDefault = true;
+let streamFinishTimer = null;
+let streamFinishResolve = null;
+
+function voiceInitials(name) {
+  const words = String(name || "").trim().split(/\s+/).filter(Boolean);
+  if (words.length === 0) return "VN";
+  if (words.length === 1) return words[0].slice(0, 2).toUpperCase();
+  return `${words[0][0]}${words[words.length - 1][0]}`.toUpperCase();
+}
+
+function updateSpeechSpecPill() {
+  const pill = $("speech-spec-pill");
+  if (!pill) return;
+  const fmt = ($("opt-format")?.value || "wav").toUpperCase();
+  const sr = $("opt-sample-rate")?.value || "48000";
+  pill.textContent = `${state.endpoint} · ${fmt} · ${sr} Hz`;
+}
+
+function setTransportLed(mode) {
+  const led = $("transport-led");
+  if (!led) return;
+  led.className =
+    mode === "active"
+      ? "led led-amber"
+      : mode === "ok"
+      ? "led led-ok"
+      : mode === "err"
+      ? "led led-err"
+      : "led led-idle";
+}
+
+function clearStreamFinishWait() {
+  if (streamFinishTimer) {
+    clearTimeout(streamFinishTimer);
+    streamFinishTimer = null;
+  }
+  if (streamFinishResolve) {
+    const res = streamFinishResolve;
+    streamFinishResolve = null;
+    res(false);
+  }
+}
 
 export function getVisualizer() {
-  return visualizer;
+  return transport?.visualizer || null;
 }
 
 export function renderEmotionTags() {
@@ -95,13 +137,30 @@ function filteredSpeechVoices() {
 
 function updateVoiceMeta() {
   const metaEl = $("speech-voice-meta");
-  if (!metaEl) return;
+  const nameEl = $("active-voice-name");
+  const avatarEl = $("active-voice-avatar");
+  const srcPill = $("active-voice-source-pill");
+  const previewBtn = $("active-voice-preview-btn");
   const selected = state.voices.find((v) => v.name === state.selectedVoice);
+
   if (!selected) {
-    metaEl.textContent = "Chưa có giọng được chọn.";
+    if (nameEl) nameEl.textContent = "Chưa chọn giọng";
+    if (avatarEl) avatarEl.textContent = "--";
+    if (srcPill) srcPill.hidden = true;
+    if (previewBtn) previewBtn.disabled = true;
+    if (metaEl) metaEl.textContent = "Chưa có giọng được chọn.";
     return;
   }
-  metaEl.textContent = voiceDisplayMeta(selected);
+
+  if (nameEl) nameEl.textContent = selected.name;
+  if (avatarEl) avatarEl.textContent = voiceInitials(selected.name);
+  if (srcPill) {
+    srcPill.hidden = false;
+    srcPill.textContent = selected.source === "custom" ? "Custom" : "Preset";
+    srcPill.className = selected.source === "custom" ? "pill pill-accent" : "pill";
+  }
+  if (previewBtn) previewBtn.disabled = false;
+  if (metaEl) metaEl.textContent = voiceDisplayMeta(selected);
 }
 
 export function selectSpeechVoice(name) {
@@ -201,7 +260,7 @@ export function renderSpeechVoices() {
   }
 
   if (badge) {
-    badge.textContent = `${list.length}/${state.voices.length} giọng`;
+    badge.textContent = String(list.length);
   }
   updateVoiceMeta();
 }
@@ -220,8 +279,10 @@ export function setSpeechCloneClip(blob, name) {
   const preview = $("clone-preview");
   preview.src = state.clonePreviewUrl;
   preview.hidden = false;
-  const details = $("clone-details");
-  if (details) details.open = true;
+  const clonePanel = $("clone-panel");
+  const cloneToggle = $("clone-panel-toggle");
+  if (clonePanel) clonePanel.hidden = false;
+  if (cloneToggle) cloneToggle.setAttribute("aria-expanded", "true");
 }
 
 export function clearSpeechCloneClip() {
@@ -351,7 +412,7 @@ export function buildSpeechPayload({ includeCloneData = true } = {}) {
       }
     } catch (err) {
       setFieldError(phonemeEl, $("opt-phoneme-error"), `JSON không hợp lệ: ${err.message}`);
-      $("advanced-details").open = true;
+      uiHooks.openTuningDrawer?.();
       phonemeEl.focus();
       throw new Error(`Phoneme dict JSON không hợp lệ: ${err.message}`);
     }
@@ -366,7 +427,7 @@ export function buildSpeechPayload({ includeCloneData = true } = {}) {
 
   const payload = isOpenAI
     ? {
-        model: "vieneu-v3-turbo",
+        model: state.health?.model || "vieneu-v3-turbo",
         input: text,
         voice: state.selectedVoice || $("speech-voice").value || undefined,
         response_format: fmt,
@@ -437,18 +498,14 @@ async function setSpeechOutput(
   state.speechDownloadUrl = downloadUrl;
   state.speechPlaybackUrl = playbackUrl;
 
-  const audioEl = $("speech-audio");
-  audioEl.src = playbackUrl;
-  $("speech-pcm-note").hidden = format !== "pcm";
-
-  const dl = $("speech-download");
-  dl.href = downloadUrl;
-  dl.download = `vieneu-${sampleRate}hz.${format}`;
-  dl.setAttribute("aria-disabled", "false");
-
-  if (visualizer) {
-    await visualizer.drawFromBlob(blob, format);
-  }
+  await transport?.load({
+    playbackUrl,
+    downloadUrl,
+    downloadName: `vieneu-${sampleRate}hz.${format}`,
+    format,
+    blob,
+  });
+  setTransportLed("ok");
 
   const dataBytes = format === "wav" ? Math.max(0, blob.size - 44) : blob.size;
   const durationSec = dataBytes / (sampleRate * 2);
@@ -536,13 +593,16 @@ function renderSpeechHistory() {
     btn.addEventListener("click", async () => {
       const item = state.history.find((h) => String(h.id) === btn.dataset.playHistory);
       if (!item) return;
-      const audioEl = $("speech-audio");
-      audioEl.src = item.playbackUrl;
-      $("speech-pcm-note").hidden = item.format !== "pcm";
-      if (visualizer && item.blob) {
-        await visualizer.drawFromBlob(item.blob, item.format);
-      }
-      audioEl.play().catch(() => {});
+      await stopActiveSynthesis();
+      await transport?.load({
+        playbackUrl: item.playbackUrl,
+        downloadUrl: item.downloadUrl,
+        downloadName: `vieneu-${item.id}.${item.format}`,
+        format: item.format,
+        blob: item.blob,
+        autoplay: true,
+      });
+      setTransportLed("ok");
     });
   });
 
@@ -562,6 +622,7 @@ function renderSpeechHistory() {
 }
 
 export async function stopActiveSynthesis() {
+  clearStreamFinishWait();
   if (state.abortController) {
     state.abortController.abort();
     state.abortController = null;
@@ -575,6 +636,7 @@ export async function stopActiveSynthesis() {
   submitBtn.disabled = false;
   submitBtn.removeAttribute("aria-busy");
   $("speech-status").textContent = "Đã dừng";
+  setTransportLed("idle");
 }
 
 export async function runSpeechSynthesis() {
@@ -594,6 +656,7 @@ export async function runSpeechSynthesis() {
   submitBtn.setAttribute("aria-busy", "true");
   $("speech-stop").disabled = false;
   $("speech-status").textContent = "Đang chuẩn bị...";
+  setTransportLed("active");
 
   try {
     if (payload._pendingCloneBlob) {
@@ -628,7 +691,8 @@ export async function runSpeechSynthesis() {
       $("speech-audio").play().catch(() => {});
     } else {
       $("speech-status").textContent = "Đang chờ chunk đầu tiên...";
-      const player = new RealtimePcmPlayer(payload.sample_rate, visualizer);
+      transport?.setPlayable(false);
+      const player = new RealtimePcmPlayer(payload.sample_rate, transport?.visualizer || null);
       state.activePlayer = player;
       await player.resume().catch(() => {});
 
@@ -657,16 +721,22 @@ export async function runSpeechSynthesis() {
             });
 
       const finalBlob = fmt === "wav" ? player.toWavBlob() : player.toRawPcmBlob();
-      const waitMs = Math.max(250, player.remainingMs() + 250);
-      setTimeout(async () => {
-        if (state.activePlayer === player) {
-          await player.stop();
-          state.activePlayer = null;
-          if (visualizer) {
-            await visualizer.drawFromBlob(finalBlob, fmt);
-          }
-        }
-      }, waitMs);
+      const waitMs = Math.max(120, player.remainingMs() + 120);
+      const finishedNormally = await new Promise((resolve) => {
+        streamFinishResolve = resolve;
+        streamFinishTimer = setTimeout(() => {
+          streamFinishTimer = null;
+          streamFinishResolve = null;
+          resolve(true);
+        }, waitMs);
+      });
+
+      if (!finishedNormally || state.activePlayer !== player) {
+        return;
+      }
+
+      await player.stop();
+      state.activePlayer = null;
 
       await setSpeechOutput(finalBlob, {
         sampleRate: res.sampleRate,
@@ -685,6 +755,7 @@ export async function runSpeechSynthesis() {
   } catch (err) {
     if (err.name !== "AbortError") {
       $("speech-status").textContent = `Lỗi: ${err.message}`;
+      setTransportLed("err");
       showToast(err.message, "error");
     }
   } finally {
@@ -707,10 +778,20 @@ export function onSpeechServerUpdate() {
     serverWatermarkDefault = state.health.apply_watermark;
     $("opt-watermark").checked = serverWatermarkDefault;
   }
+  const mode = state.health?.mode || "v3turbo";
   const modeNote = $("v3nano-mode-note");
-  if (modeNote && state.health?.mode) {
-    modeNote.hidden = state.health.mode !== "v3turbo";
+  const nanoDetails = $("v3nano-details");
+  const nanoPill = $("v3nano-mode-pill");
+  if (modeNote) {
+    modeNote.hidden = mode !== "v3turbo";
   }
+  if (nanoDetails) {
+    nanoDetails.open = mode === "v3nano";
+  }
+  if (nanoPill) {
+    nanoPill.textContent = mode === "v3nano" ? "Đang dùng (v3nano)" : "Thu gọn (v3turbo)";
+  }
+  updateSpeechSpecPill();
   renderEmotionTags();
   renderSpeechVoices();
   syncAdvancedOverrideBadge();
@@ -721,7 +802,23 @@ export function initSpeechStudio() {
   uiHooks.setSpeechCloneClip = setSpeechCloneClip;
   uiHooks.getSpeechSamplingOptions = getSpeechSamplingOptions;
 
-  visualizer = new WaveformVisualizer($("waveform-canvas"));
+  transport = new AudioTransportController({
+    audioEl: $("speech-audio"),
+    playBtn: $("transport-play-btn"),
+    playIcon: $("transport-play-icon"),
+    waveformWrap: $("waveform-wrap"),
+    canvas: $("waveform-canvas"),
+    timeEl: $("transport-time"),
+    rateBtn: $("transport-rate-btn"),
+    downloadLink: $("speech-download"),
+    pcmNoteEl: $("speech-pcm-note"),
+    onBeforePlay: async () => {
+      if (state.activePlayer) {
+        await stopActiveSynthesis();
+      }
+    },
+  });
+  uiHooks.themeListeners.push(() => transport?.visualizer?.redraw());
 
   const textArea = $("speech-text");
   textArea.addEventListener("input", updateTextCounters);
@@ -783,6 +880,57 @@ export function initSpeechStudio() {
     });
   };
 
+  const openSpeechInspector = () => {
+    try {
+      const payload = buildSpeechPayload({ includeCloneData: false });
+      uiHooks.openApiInspector?.({
+        title: `Speech API (${state.endpoint})`,
+        endpoint: state.endpoint,
+        payload,
+      });
+    } catch (err) {
+      showToast(err.message, "error");
+    }
+  };
+  uiHooks.inspectHandlers.speech = openSpeechInspector;
+
+  const pickerToggle = $("voice-picker-toggle");
+  const pickerPanel = $("voice-picker-panel");
+  const cloneToggle = $("clone-panel-toggle");
+  const clonePanel = $("clone-panel");
+
+  const toggleSubpanel = (target) => {
+    const isPicker = target === "picker";
+    const activePanel = isPicker ? pickerPanel : clonePanel;
+    const otherPanel = isPicker ? clonePanel : pickerPanel;
+    const activeBtn = isPicker ? pickerToggle : cloneToggle;
+    const otherBtn = isPicker ? cloneToggle : pickerToggle;
+    if (!activePanel) return;
+
+    const nextOpen = activePanel.hidden;
+    activePanel.hidden = !nextOpen;
+    activeBtn?.setAttribute("aria-expanded", String(nextOpen));
+    if (nextOpen) {
+      if (otherPanel) otherPanel.hidden = true;
+      otherBtn?.setAttribute("aria-expanded", "false");
+      if (isPicker) {
+        $("voice-list")?.querySelector('.voice-item[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
+      }
+    }
+  };
+
+  pickerToggle?.addEventListener("click", () => toggleSubpanel("picker"));
+  cloneToggle?.addEventListener("click", () => toggleSubpanel("clone"));
+
+  $("active-voice-preview-btn")?.addEventListener("click", (ev) => {
+    if (state.selectedVoice) {
+      previewVoice(state.selectedVoice, ev.currentTarget);
+    }
+  });
+
+  $("opt-sample-rate")?.addEventListener("change", updateSpeechSpecPill);
+  $("opt-format")?.addEventListener("change", updateSpeechSpecPill);
+
   document.querySelectorAll("[data-endpoint]").forEach((btn) => {
     btn.addEventListener("click", () => {
       state.endpoint = btn.dataset.endpoint;
@@ -797,6 +945,7 @@ export function initSpeechStudio() {
       } else {
         sseBtn.disabled = false;
       }
+      updateSpeechSpecPill();
     });
   });
 
@@ -855,20 +1004,19 @@ export function initSpeechStudio() {
 
   $("speech-submit").addEventListener("click", runSpeechSynthesis);
   $("speech-stop").addEventListener("click", stopActiveSynthesis);
-  $("speech-inspect-btn").addEventListener("click", () => {
-    try {
-      const payload = buildSpeechPayload({ includeCloneData: false });
-      uiHooks.openApiInspector?.({
-        title: `Speech API (${state.endpoint})`,
-        endpoint: state.endpoint,
-        payload,
-      });
-    } catch (err) {
-      showToast(err.message, "error");
-    }
-  });
+  $("speech-inspect-btn").addEventListener("click", openSpeechInspector);
+
+  updateSpeechSpecPill();
+  updateVoiceMeta();
 
   $("history-clear-btn").addEventListener("click", () => {
+    const curSrc = $("speech-audio")?.src || "";
+    const playingFromHistory = state.history.some((item) => item.playbackUrl === curSrc);
+    if (playingFromHistory) {
+      transport?.reset();
+      setTransportLed("idle");
+      $("speech-status").textContent = "Sẵn sàng tổng hợp";
+    }
     for (const item of state.history) {
       if (item.downloadUrl) URL.revokeObjectURL(item.downloadUrl);
       if (item.playbackUrl && item.playbackUrl !== item.downloadUrl) {

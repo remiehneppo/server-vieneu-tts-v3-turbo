@@ -223,6 +223,21 @@ export function renderVoicesLibrary() {
 
 export function initVoicesAndDenoise() {
   uiHooks.preloadEnrollClip = preloadEnrollClip;
+  uiHooks.inspectHandlers.voices = () => {
+    const name = ($("enroll-name")?.value || "").trim() || "GiongStudio01";
+    const description = ($("enroll-desc")?.value || "").trim() || undefined;
+    uiHooks.openApiInspector?.({
+      title: "Voice Enrollment API (/v1/voices)",
+      endpoint: "/v1/voices",
+      payload: {
+        name,
+        description,
+        ref_audio_base64: "<BASE64_AUDIO_DATA>",
+        denoise: Boolean($("enroll-denoise")?.checked),
+        persist: Boolean($("enroll-persist")?.checked),
+      },
+    });
+  };
 
   bindDropzone($("enroll-dropzone"), $("enroll-file"), (file) => {
     setEnrollClip(file, `${file.name} (${formatBytes(file.size)})`);
